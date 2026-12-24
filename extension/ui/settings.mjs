@@ -1,5 +1,6 @@
 // Ajustes: cada mudança é gravada na hora. Só a conexão com a IA tem botão, porque precisa ser testada.
 import { ALL_SOURCES, OPENAI, SOURCE_IDS, askAi, buildChatUrl, canonicalUrl, failureText, isLocalEndpoint } from "../sources.mjs";
+import { archiveSize } from "../arquivo.mjs";
 import { buildBackup, estimatePeriodCost, getSettings } from "../storage.mjs";
 import { browserAvailability, browserSession, hasOwnAi, translateFeed } from "./ai.mjs";
 import { fileName, fromOpml, toMarkdown, toOpml } from "./files.mjs";
@@ -363,7 +364,7 @@ function exportSaved() {
 }
 
 function confirmErase() {
-  app.dialog("Apagar tudo deste navegador?", el("p", {}, "Somem os salvos, as anotações, os resumos, as fontes que você adicionou, os ajustes e a chave de IA. Não dá para desfazer. Se quiser guardar algo, baixe uma cópia antes."),
+  app.dialog("Apagar tudo deste navegador?", el("p", {}, "Somem os salvos, as anotações, os resumos, as notícias antigas, as fontes que você adicionou, os ajustes e a chave de IA. Não dá para desfazer. Se quiser guardar algo, baixe uma cópia antes."),
     el("div.acoes", {}, button("Apagar tudo", (event) => busy(event.currentTarget, async () => {
       await send("CLEAR_LOCAL_DATA");
       localStorage.removeItem("central-ia.tema");
@@ -371,14 +372,24 @@ function confirmErase() {
     }), { kind: "perigo", id: "confirmar-apagar" }), button("Cancelar", app.closeDialog)));
 }
 
+function archivePanel() {
+  const total = el("p.ajuda", { id: "antigas-total", role: "status" });
+  const count = () => archiveSize().then(({ count: kept, bytes }) => { total.textContent = `${plural(kept, "notícia antiga guardada", "notícias antigas guardadas")}${bytes ? `, em cerca de ${formatNumber(Math.max(0.1, Math.round(bytes / 1e5) / 10))} MB` : ""}. A busca procura nelas também.`; }, () => { total.textContent = "O navegador não deixou consultar as notícias antigas."; });
+  count();
+  const field = select("archiveDays", "Guardar notícias para a busca por", [[30, "30 dias"], [90, "90 dias"], [180, "180 dias"]]);
+  field.addEventListener("change", () => setTimeout(count, 600));
+  return [field, total];
+}
+
 function dataSection() {
   return [
+    ...archivePanel(),
     el("p.suave", {}, "Tudo fica neste navegador. Não há conta, servidor nosso nem rastreamento. A Central só fala com as fontes ligadas, com os sites que você autorizar e com a IA que você escolher. As imagens e miniaturas vêm direto de quem publicou."),
     el("div.acoes", {},
       button("Baixar cópia de segurança", (event) => busy(event.currentTarget, async () => download(fileName("copia", "json"), JSON.stringify(await buildBackup(SOURCE_IDS), null, 2), "application/json")), { iconName: "baixar", id: "baixar-copia" }),
       button("Restaurar cópia", () => pickFile(".json", async (text) => { const { saved, left } = await send("RESTORE_BACKUP", { backup: JSON.parse(text) }); await app.reload(); toast(`Cópia restaurada: ${plural(saved, "notícia salva", "notícias salvas")}${left ? `. ${plural(left, "não coube", "não couberam")} no limite de 500` : ""}`); })),
       button("Exportar salvos em Markdown", exportSaved)),
-    el("p.ajuda", {}, "A cópia leva salvos, anotações, fontes e ajustes. A chave e o endereço da IA ficam de fora."),
+    el("p.ajuda", {}, "A cópia leva salvos, anotações, fontes e ajustes. As notícias antigas, a chave e o endereço da IA ficam de fora."),
     el("div.acoes", {}, button("Apagar tudo", confirmErase, { kind: "perigo", id: "apagar-tudo" })),
     el("p.ajuda", {}, `Central IA ${chrome.runtime.getManifest().version}`),
   ];

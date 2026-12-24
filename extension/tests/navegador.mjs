@@ -74,6 +74,15 @@ async function provar(nome) {
       await ate(async () => (await linhas()) > 0, "lista do assunto");
       await ir("capa");
     });
+    await caso("notícia que chega com o botão apertado não engole o clique", async () => {
+      const ponto = await p.avaliar(`const n = document.querySelector("#pagina .bloco-assunto .ver-todas"); n.scrollIntoView({ block: "center" }); const r = n.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }`);
+      const mouse = (type) => p.cdp("Input.dispatchMouseEvent", { type, ...ponto, button: "left", clickCount: 1 });
+      await mouse("mousePressed");
+      await p.avaliar(`const { "aiNews.snapshot": s } = await chrome.storage.local.get("aiNews.snapshot"); await chrome.storage.local.set({ "aiNews.snapshot": { ...s, generatedAt: new Date().toISOString() } }); (await import(chrome.runtime.getURL("ui/state.mjs"))).app.render(); await new Promise((r) => setTimeout(r, 150))`);
+      await mouse("mouseReleased");
+      await ate(() => p.avaliar(`return document.querySelector("#lista").checkVisibility()`), "o clique valeu");
+      await ir("capa");
+    });
     await caso("capa: abrir ocupa a tela, J passa para a próxima e voltar devolve o lugar", async () => {
       await p.avaliar(`document.querySelector("#pagina").scrollTop = 120`);
       const antes = await p.avaliar(`return document.querySelector("#pagina").scrollTop`);
@@ -305,12 +314,77 @@ async function provar(nome) {
         const { contextFor } = await import(chrome.runtime.getURL("ui/pages.mjs")); const { translateFeed } = await import(chrome.runtime.getURL("ui/ai.mjs"));
         const molde = state.data.snapshot.items[0]; const criar = (title, n) => ({ ...molde, id: "t" + n, lang: "en", title, summary: "Text" });
         const antes = state.data.snapshot; state.data.snapshot = { ...antes, items: [...Array(40)].map((_, n) => criar("PHP e mídia " + n, n)).concat(criar("HP mostra notebook", 40)) };
-        const achou = contextFor("o que a hp fez no dia?")[0].title;
+        const achou = (await contextFor("o que a hp fez no dia?")).items[0].title;
         globalThis.Translator = { availability: async () => "available", create: async () => ({ translate: async () => { state.data.settings.browserAi = false; return "Texto"; }, destroy() {} }) };
         Object.assign(state.data.settings, { browserAi: true, autoTranslate: true }); state.data.translations = {};
         let falha = ""; try { await translateFeed(); } catch (erro) { falha = erro.message; }
         return { achou, falha }`).finally(outra.fechar);
       assert.deepEqual(lido, { achou: "HP mostra notebook", falha: "" });
+    });
+    // Notícias de dias atrás, gravadas pelo próprio módulo da Central.
+    const arquivo = (codigo) => p.avaliar(`const banco = await import(chrome.runtime.getURL("arquivo.mjs")); ${codigo}`);
+    await caso("busca alcança o que já saiu da lista e abre a notícia antiga", async () => {
+      await ate(() => arquivo("return (await banco.searchArchive((i) => i.title.includes('rodada 1'))).length === 1"), "a coleta guarda sozinha");
+      // Quem apagou tudo no meio da coleta não vê nada voltar.
+      await arquivo("await banco.archiveNews([{ id: 'cancelada', title: 'Não pode ficar', publishedAt: new Date().toISOString() }], { cancelled: () => true })");
+      assert.equal(await arquivo("return (await banco.searchArchive((i) => i.id === 'cancelada')).length"), 0);
+      // A gravação seguinte limpa o que passou do prazo.
+      await arquivo("await banco.archiveNews([{ id: 'vencida', title: 'Vencida', publishedAt: new Date(Date.now() - 100 * 864e5).toISOString() }], { days: 180 }); await banco.archiveNews([], { days: 90 })");
+      assert.equal(await arquivo("return (await banco.searchArchive((i) => i.id === 'vencida')).length"), 0);
+      await arquivo(`await banco.archiveNews([{ id: "velha-1", title: "Zepelim autônomo cruza o Atlântico", summary: "Voo guiado por IA.", url: "https://exemplo.dev/zepelim", source: "Blog", sourceId: "blog", kind: "press", lang: "pt", publishedAt: new Date(Date.now() - 40 * 864e5).toISOString() },
+        { id: "velha-2", title: "Airship crosses the ocean", summary: "", url: "https://exemplo.dev/airship", source: "Blog", sourceId: "blog", kind: "press", publishedAt: new Date(Date.now() - 41 * 864e5).toISOString() }], { translations: { "velha-2|pt-BR": { title: "Dirigível zepelim cruza o oceano", summary: "" } } })`);
+      await ir("hoje");
+      await p.digitar("#busca", "zepelim");
+      await aparece(".mais-antigas", "Zepelim autônomo");
+      await aparece(".mais-antigas", "Dirigível zepelim cruza");
+      // Salvar uma antiga leva a tradução que veio com ela.
+      await p.clicar(".mais-antigas [data-id='velha-2'] .botao-icone");
+      await ate(async () => (await guardado("saved"))?.["velha-2"], "antiga salva");
+      assert.match(JSON.stringify(await guardado("translations")), /Dirigível zepelim cruza/);
+      await p.avaliar("const { app } = await import(chrome.runtime.getURL('ui/state.mjs')); await app.toggleSaved({ id: 'velha-2' })");
+      await p.clicar(".mais-antigas [data-id='velha-1'] .linha-abrir");
+      await aparece("#leitura", "Voo guiado por IA");
+      await p.digitar("#busca", "palavrainexistente");
+      await aparece("#lista-corpo", "Nada encontrado");
+    });
+    await caso("pergunta à IA também consulta as antigas", async () => {
+      const titulos = await p.avaliar(`const { contextFor } = await import(chrome.runtime.getURL("ui/pages.mjs")); return (await contextFor("O que houve com o zepelim?")).items.map((i) => i.title)`);
+      assert.ok(titulos.slice(0, 2).includes("Zepelim autônomo cruza o Atlântico"), titulos.join(" | "));
+    });
+    await caso("banco com defeito: a busca avisa, não diz “nada encontrado”", async () => {
+      await p.avaliar(`window.abrirBanco = IDBFactory.prototype.open; IDBFactory.prototype.open = () => { throw new DOMException("cheio", "UnknownError") }`);
+      await p.digitar("#busca", "zepelim ");
+      await aparece(".mais-antigas", "Não deu para consultar as notícias antigas");
+      assert.ok(!(await texto("#lista-corpo")).includes("Nada encontrado"));
+      await p.avaliar("IDBFactory.prototype.open = window.abrirBanco");
+      await p.clicar("#tentar-antigas");
+      await aparece(".mais-antigas", "Zepelim autônomo");
+      await p.digitar("#busca", " ");
+      await ate(() => p.avaliar("return !document.querySelector('.mais-antigas')"), "sem busca, sem antigas");
+    });
+    await caso("prazo das antigas: diminuir apaga na hora o que passou, e os Ajustes contam", async () => {
+      await arquivo(`await banco.archiveNews([{ id: "limite", title: "Guardada há dez dias", url: "https://exemplo.dev/d", publishedAt: new Date(Date.now() - 10 * 864e5).toISOString() }])`);
+      await ir("ajustes");
+      await aparece("#antigas-total", "guardadas");
+      await p.avaliar(`const c = document.querySelector("#aj-archiveDays"); c.value = "30"; c.dispatchEvent(new Event("change", { bubbles: true }))`);
+      await ate(() => arquivo("const ids = (await banco.searchArchive(() => true, { limit: 999 })).map((i) => i.id); return !ids.includes('velha-1') && ids.includes('limite')"), "limpeza");
+    });
+    await caso("assunto: a lista marca, a leitura mostra a linha do tempo e a capa não repete o caso", async () => {
+      const antes = await guardado("snapshot");
+      await p.avaliar(`const { "aiNews.snapshot": s } = await chrome.storage.local.get("aiNews.snapshot"); const molde = { ...s.items[0], image: "", lang: "pt", kind: "press", sources: undefined, sourceCount: 1 };
+        s.items = [["c1", "OpenAI suspende teste após agentes criarem mundo virtual para casamento coletivo", "tecnoblog", 2], ["c2", "OpenAI interrompe experimento após agentes de IA organizarem casamento coletivo", "g1-tecnologia", 5]].map(([id, title, sourceId, h]) => ({ ...molde, id, title, summary: "", sourceId, source: sourceId, url: "https://exemplo.dev/" + id, publishedAt: new Date(Date.now() - h * 36e5).toISOString() })).concat(s.items);
+        await chrome.storage.local.set({ "aiNews.snapshot": s })`);
+      await ir("hoje");
+      await aparece(".linha[data-id=c1]", "2 no mesmo assunto");
+      await p.clicar(".linha[data-id=c1] .linha-abrir");
+      await aparece("#leitura .linha-do-tempo", "interrompe experimento");
+      assert.deepEqual(await p.avaliar(`return [...document.querySelectorAll("#leitura .linha-do-tempo li")].map((n) => Boolean(n.querySelector("[aria-current]")))`), [false, true], "da mais antiga para a mais nova");
+      assert.equal(await p.avaliar(`return [...document.querySelectorAll("#leitura .relacionadas button")].filter((n) => n.innerText.includes("interrompe experimento")).length`), 1, "quem está na linha do tempo não volta em Veja também");
+      await ir("capa");
+      assert.equal((await capa()).filter((id) => ["c1", "c2"].includes(id)).length, 1);
+      await aparece("#pagina", "2 no mesmo assunto");
+      await p.avaliar(`await chrome.storage.local.set({ "aiNews.snapshot": ${JSON.stringify(antes)} })`);
+      await ir("hoje");
     });
     await caso("IA grátis com tudo baixado: painel sem sobras na tela", async () => {
       const outra = await navegador.abrirPagina("dashboard.html");
@@ -444,6 +518,19 @@ async function provar(nome) {
       await ir("hoje");
     });
     await p.tamanho(1440, 900);
+    await caso("a janela em si nunca rola: ir a uma seção dos ajustes não desloca o menu", async () => {
+      await p.avaliar("const { app } = await import(chrome.runtime.getURL('ui/state.mjs')); app.go('ajustes', 'dados')");
+      await esperar(400);
+      assert.deepEqual(await p.avaliar("return [document.documentElement.scrollTop, document.documentElement.scrollHeight - innerHeight, document.querySelector('#menu').getBoundingClientRect().top]"), [0, 0, 0]);
+    });
+    await caso("tradução que chegou depois da coleta vai junto quando a notícia sai da lista", async () => {
+      const saindo = (await guardado("snapshot")).items.find((i) => i.title.includes("rodada 2"));
+      await p.avaliar(`await chrome.runtime.sendMessage({ type: "SAVE_TRANSLATIONS", entries: [{ id: ${JSON.stringify(saindo.id)}, title: "Traduzida na saída", summary: "" }] })`);
+      estado.rodada = 4;
+      await p.avaliar("await chrome.runtime.sendMessage({ type: 'REFRESH_NOW' })");
+      assert.ok(!(await guardado("snapshot")).items.some((i) => i.id === saindo.id), "saiu da lista");
+      assert.equal(await arquivo(`return (await banco.searchArchive((i) => i.id === ${JSON.stringify(saindo.id)}))[0]?.translation?.title`), "Traduzida na saída");
+    });
     await caso("alvos de clique com 24 px e controles com nome", async () => {
       for (const view of ["capa", "hoje", "ajustes", "perguntar"]) {
         await p.avaliar(`document.querySelector('#menu [data-view="${view}"]').click()`);
@@ -453,6 +540,23 @@ async function provar(nome) {
       }
     });
     if (pastaCapturas) await fotografar(p, nome);
+    await caso("banco das antigas quebrado: a coleta segue, e apagar tudo não finge que apagou", async () => {
+      const fundo = await navegador.segundoPlano();
+      const quebrar = (nomes) => fundo.avaliar(`globalThis.originais ||= { open: IDBFactory.prototype.open, deleteDatabase: IDBFactory.prototype.deleteDatabase };
+        for (const nome of ["open", "deleteDatabase"]) IDBFactory.prototype[nome] = ${JSON.stringify(nomes)}.includes(nome) ? () => { throw new DOMException("quebrado", "UnknownError") } : originais[nome]`);
+      const antes = (await guardado("snapshot")).generatedAt;
+      await quebrar(["open", "deleteDatabase"]);
+      await p.avaliar("return chrome.runtime.sendMessage({ type: 'REFRESH_NOW' })");
+      assert.notEqual((await guardado("snapshot")).generatedAt, antes, "a coleta não pode parar");
+      const recusa = await p.avaliar("return chrome.runtime.sendMessage({ type: 'CLEAR_LOCAL_DATA' })");
+      assert.match(JSON.stringify(recusa), /nada foi apagado/);
+      assert.ok(await guardado("snapshot"), "disse que nada foi apagado");
+      await quebrar([]);
+      // Só abrir falha: jogar o banco inteiro fora ainda resolve. Direto no módulo, para não apagar o resto.
+      assert.deepEqual(await arquivo(`const abrir = IDBFactory.prototype.open; IDBFactory.prototype.open = () => { throw new DOMException("quebrado", "UnknownError") };
+        try { await banco.clearArchive(); } finally { IDBFactory.prototype.open = abrir; } return (await indexedDB.databases()).map((b) => b.name)`), []);
+      await arquivo(`await banco.archiveNews([{ id: "limite", title: "Guardada há dez dias", url: "https://exemplo.dev/d", publishedAt: new Date(Date.now() - 10 * 864e5).toISOString() }])`);
+    });
     await caso("apagar tudo e voltar a funcionar (defeito 2)", async () => {
       await ir("ajustes");
       await p.clicar("#apagar-tudo");
@@ -464,6 +568,7 @@ async function provar(nome) {
       await ir("hoje");
       assert.equal((await guardado("settings"))?.apiKey || "", "");
       assert.deepEqual(Object.keys(await guardado("saved") || {}), []);
+      assert.ok(!await arquivo("return (await banco.searchArchive((i) => i.id === 'limite')).length"), "as antigas também somem");
     });
     await caso("nenhum erro no console", async () => assert.deepEqual(p.erros, []));
   } finally {

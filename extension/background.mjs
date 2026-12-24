@@ -1,5 +1,6 @@
 import { SOURCE_IDS, collectNews, askAi, failureText, fetchText, canonicalUrl, rankItems, isMuted, createTranslationPrompt, createReadingPrompt, hasSubstance, createDailyPrompt, parseReadings, pickHighlights, discoverFeedLink, extractYoutubeChannelFeed, youtubeChannelIdFromUrl, matchWatchTerms, isLocalEndpoint } from './sources.mjs';
 import { getSettings, updateSettings, getSnapshot, saveSnapshot, recordUsage, getDailyTokens, getUsage, getTranslations, saveTranslations, translationOf, getReadings, saveReading, getSeenIds, markSeen, diffNewIds, getSaved, toggleSaved, updateSaved, getReadIds, markRead, toggleRead, getWeekLog, recordWeekEntries, getDigests, saveDigest, getQueue, saveQueue, getHealth, recordHealth, getVisit, saveVisit, restoreBackup, localDateKey, clearLocalData, normalizeCustomFeeds } from './storage.mjs';
+import { archiveNews, clearArchive, pruneArchive } from './arquivo.mjs';
 
 const extensionApi = globalThis.chrome || globalThis.browser;
 const PAGE = 'dashboard.html';
@@ -69,6 +70,9 @@ async function collectAndSave(reason) {
   const snapshot = await saveSnapshot({ ...result, videos, reason, items: items.map((item) => ({ ...item, arrivedAt: arrival.get(item.id) || now })) });
   if (!erased()) await recordHealth(result.health);
   if (!erased()) await recordWeekEntries(snapshot.items);
+  // Banco cheio ou bloqueado não pode parar a coleta; quem avisa é a busca, quando alguém for usá-lo.
+  // As da coleta anterior vão junto: a tradução pode ter chegado depois, e elas talvez estejam saindo da lista.
+  if (!erased()) await getTranslations().then((translations) => archiveNews([...previous.items, ...snapshot.items], { translations, days: settings.archiveDays, cancelled: erased })).catch(() => {});
   if (!erased()) await notifyNews(snapshot, reason, settings, erased);
   await updateBadge().catch(() => {});
   if (!erased()) {
@@ -270,7 +274,7 @@ async function changeFeeds(change) {
 async function changeSettings(patch = {}) {
   const settings = await updateSettings((current) => ({ ...current, ...(typeof patch === 'function' ? patch(current) : patch) }), SOURCE_IDS);
   // Já está gravado: alarme, ícone ou painel com defeito não pode virar "não salvou".
-  await Promise.allSettled([scheduleAlarms(), applyOpenMode(settings), updateBadge()]);
+  await Promise.allSettled([scheduleAlarms(), applyOpenMode(settings), updateBadge(), ...(Object.hasOwn(patch, 'archiveDays') ? [pruneArchive(settings.archiveDays)] : [])]);
   return settings;
 }
 
@@ -320,6 +324,8 @@ const handlers = {
     dataEpoch += 1;
     activeRefresh = null;
     activeQueue = null;
+    // Primeiro o que pode falhar: dizer "apagado" com notícia guardada seria mentira.
+    try { await clearArchive(); } catch { throw new Error('O navegador não deixou apagar as notícias antigas, e nada foi apagado. Feche e abra o navegador e tente de novo.'); }
     await clearLocalData();
     await Promise.allSettled([scheduleAlarms(), updateBadge()]);
     return { cleared: true };

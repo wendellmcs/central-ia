@@ -2,7 +2,7 @@
 // Os que só aparecem na tela estão em navegador.mjs, com o mesmo número.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SOURCE_IDS, askAi, buildChatUrl, clusterStoriesLocally, collectNews, dedupeAndMerge, fetchText, isAboutAi, looksPortuguese, makeItemForTest, matchVideosToStories, matchWatchTerms, isMuted, pickHighlights, rankItems } from "../sources.mjs";
+import { SOURCE_IDS, askAi, buildChatUrl, clusterStoriesLocally, collectNews, dedupeAndMerge, fetchText, groupStories, isAboutAi, looksPortuguese, makeItemForTest, matchVideosToStories, matchWatchTerms, isMuted, pickHighlights, rankItems } from "../sources.mjs";
 import { STORAGE_KEYS, normalizeSettings, getSaved, toggleSaved, updateSaved, saveSnapshot, getQueue, getDailyTokens, getSettings, updateSettings, buildBackup, restoreBackup, recordHealth, getHealth, getReadings } from "../storage.mjs";
 import { nextDigestAt } from "../background.mjs";
 import { coletar } from "../../fontes.mjs";
@@ -624,4 +624,42 @@ test("título quase igual, com uma palavra a mais, é a mesma notícia; com vár
   const merge = (other) => dedupeAndMerge([story(title), story("Unrelated robot company river story about something else"), story(other, { url: "https://outro.dev/x" })]).length;
   assert.equal(merge(`${title} yesterday`), 2);
   assert.equal(merge("Robot company closes large factory near river cutting hundreds jobs"), 3);
+});
+
+// Títulos no formato dos feeds de verdade: o que junta e, principalmente, o que não pode juntar.
+const told = (title, sourceId, extra = {}) => story(title, { sourceId, source: sourceId, kind: "press", ...extra });
+const casesOf = (...items) => groupStories([...items, ...["Hospital usa robô na triagem", "Escola adota tutor virtual", "Prefeitura testa câmera no trânsito", "Museum opens gallery about computing", "Banco revisa crédito rural"].map((title, n) => told(title, `outra${n}`))]).map((group) => group.map((item) => item.title));
+
+test("o mesmo caso com títulos diferentes vira um assunto", () => {
+  const first = "OpenAI suspende teste após agentes criarem mundo virtual para casamento coletivo";
+  const second = "OpenAI interrompe experimento após agentes de IA organizarem casamento coletivo";
+  assert.deepEqual(casesOf(told(first, "a"), told(second, "b")), [[first, second]]);
+  const third = "Câmara adia votação de marco legal da IA após pressão", fourth = "Empresas comemoram adiamento da votação do marco legal da IA";
+  assert.equal(casesOf(told(third, "a"), told(fourth, "a")).length, 1, "a mesma fonte também conta quando o caso é claro");
+});
+
+test("na dúvida, separado: versão, empresa, tempo e publicação em série", () => {
+  const release = (version) => `Claude Opus ${version} chega com janela maior para assinantes`;
+  assert.deepEqual(casesOf(told(release("5.5"), "a"), told(release("5.6"), "b")), []);
+  assert.equal(casesOf(told(release("5.6"), "a"), told(`Janela maior para assinantes chega com Claude Opus 5.6 hoje`, "b")).length, 1);
+  assert.deepEqual(casesOf(told("OpenAI lança assistente para hospitais brasileiros", "a"), told("Google lança assistente para hospitais brasileiros", "b")), []);
+  const wedding = "Agentes organizam casamento coletivo em mundo virtual";
+  assert.deepEqual(casesOf(told(wedding, "a"), told(`${wedding} outra vez`, "b", { publishedAt: hoursAgo(24 * 10) })), []);
+  assert.deepEqual(casesOf(told("Build agentic workflows with AWS Quick and Harvey", "aws"), told("Centralize your dashboards in AWS Quick", "aws")), []);
+});
+
+test("agrupar 600 notícias em assuntos leva menos de 50 ms", () => {
+  const words = Array.from({ length: 900 }, (_, n) => `palavra${n.toString(36)}x`.split("").reverse().join(""));
+  const items = Array.from({ length: 600 }, (_, n) => told(Array.from({ length: 9 }, (_, k) => words[(n * 7 + k * 131) % 900]).join(" "), `f${n % 20}`, { summary: Array.from({ length: 25 }, (_, k) => words[(n * 11 + k * 37) % 900]).join(" ") }));
+  const start = performance.now();
+  groupStories(items);
+  const spent = performance.now() - start;
+  assert.ok(spent < 50, `levou ${spent.toFixed(0)} ms`);
+});
+
+test("sem banco para as antigas, a coleta segue normal; o prazo de guarda aceita só os três valores", async () => {
+  assert.equal(normalizeSettings({ archiveDays: 180 }).archiveDays, 180);
+  assert.equal(normalizeSettings({ archiveDays: 7 }).archiveDays, 90);
+  const { archiveNews } = await import("../arquivo.mjs");
+  await assert.rejects(archiveNews([told("Qualquer", "a")]));
 });

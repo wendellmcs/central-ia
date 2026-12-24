@@ -16,6 +16,8 @@ Exige versão 123 ou mais nova do navegador. Para atualizar, troque os arquivos 
 - **Capa:** a manchete, os destaques e um bloco por assunto, com “Ouvir o dia”. Prefere a lista direto? Em Ajustes, escolha onde a Central começa.
 - **Ler:** menu, lista e leitura lado a lado, texto completo quando o site permite, voz alta, vídeos do YouTube, temas claro e escuro.
 - **Achar:** busca, assuntos, ordem por relevância, data ou comentários, e filtro por origem. A mesma notícia em vários sites aparece uma vez, com todos os links.
+- **Assuntos:** notícias diferentes sobre o mesmo caso ficam ligadas, com “N no mesmo assunto” na lista e a linha do tempo na leitura. A ligação é automática, pelos títulos, e pode errar; nada é escondido da lista.
+- **Notícias antigas:** a busca e a pergunta à IA também procuram no que já saiu da lista, por 30, 90 ou 180 dias (em Ajustes, “Seus dados”).
 - **Guardar:** salvos com coleções e anotações, que continuam lá depois que a notícia sai da lista.
 - **Resumo do dia:** pronto no horário escolhido. Com o navegador fechado, é montado na próxima abertura.
 - **Escolher:** ligar e desligar fontes, adicionar sites próprios, importar e exportar OPML, silenciar palavras e acompanhar termos.
@@ -86,6 +88,7 @@ JavaScript puro, sem etapa de build nem dependências.
 | `background.mjs` | Coleta, alarmes, avisos e toda gravação de dados |
 | `sources.mjs` | Fontes, leitura de feeds, agrupamento, ordenação e chamada à IA |
 | `storage.mjs` | Formato, limites e migração dos dados |
+| `arquivo.mjs` | Notícias antigas, no banco do navegador (IndexedDB) |
 | `dashboard.*`, `theme.js`, `ui/` | Tela |
 | `markdown.mjs` | Mostra o texto da IA sem `innerHTML` |
 | `icons/generate-icons.mjs` | Gera os ícones |

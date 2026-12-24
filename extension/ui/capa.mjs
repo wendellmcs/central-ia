@@ -2,7 +2,7 @@
 import { hasSubstance, pickHighlights } from "../sources.mjs";
 import { renderMarkdown } from "../markdown.mjs";
 import { localDateKey } from "../storage.mjs";
-import { GROUPS, app, feedItems, isRead, shown, state } from "./state.mjs";
+import { GROUPS, app, caseOf, feedItems, isRead, shown, state } from "./state.mjs";
 import { button, el, icon, iconButton, plural, safeImage, timeAgo, timeTag } from "./dom.mjs";
 import { emptyState } from "./list.mjs";
 import { digestSpeech } from "./pages.mjs";
@@ -19,13 +19,15 @@ export const frontIds = () => order;
 const pictured = (item) => /^https:/.test(item.image || "") && !["open-source", "research"].includes(item.kind);
 
 function choose() {
-  const items = feedItems();
+  // De cada assunto entra só a primeira, com a contagem; as outras estão na leitura e na lista.
+  const told = new Set();
+  const items = feedItems().filter((item) => { if (told.has(item.id)) return false; caseOf(item.id).forEach((other) => told.add(other.id)); return true; });
   const today = pickHighlights(items, { count: 1 + CARDS + BRIEF });
   // De madrugada ou com poucas fontes, um dia só não enche a capa.
   const best = today.length > CARDS ? today : pickHighlights(items, { since: 0, count: 1 + CARDS + BRIEF });
   // A manchete precisa ter o que contar: foto e texto, ou ao menos texto.
-  const told = best.filter(hasSubstance);
-  const lead = told.find(pictured) || told[0] || best[0];
+  const full = best.filter(hasSubstance);
+  const lead = full.find(pictured) || full[0] || best[0];
   const rest = best.filter((item) => item !== lead);
   // Só com título não enche um cartão: vai para a coluna.
   const weight = (item) => 2 * pictured(item) + hasSubstance(item);
@@ -37,7 +39,7 @@ function choose() {
     const picked = all.filter((item) => !used.has(item)).slice(0, PER_GROUP);
     if (picked.length < 2 && all.length > picked.length) return null;
     picked.forEach((item) => used.add(item));
-    return picked.length ? { id, label, total: all.length, picked } : null;
+    return picked.length ? { id, label, total: feedItems().filter(test).length, picked } : null;
   }).filter(Boolean);
   return { lead, cards, brief, groups };
 }
@@ -46,7 +48,7 @@ function choose() {
 const pieces = new Map();
 function story(item, kind, heading) {
   const seen = shown(item), read = isRead(item.id), key = `${kind}|${item.id}`;
-  const signature = JSON.stringify([seen, read, item.source, item.sourceCount, item.image, item.lang, timeAgo(item.publishedAt)]);
+  const signature = JSON.stringify([seen, read, item.source, item.sourceCount, caseOf(item.id).length, item.image, item.lang, timeAgo(item.publishedAt)]);
   const known = pieces.get(key);
   if (known?.signature === signature) return known.node;
   const photo = kind === "titulo" || !pictured(item) ? null : safeImage(item.image, "foto");
@@ -55,7 +57,7 @@ function story(item, kind, heading) {
     el("div.texto", {},
       el(heading, {}, el("button.abrir", { id: `capa-${item.id}`, onclick: () => app.select(item.id, { open: true }), lang: seen.translated || item.lang === "pt" ? undefined : "en" }, el("span", {}, seen.title))),
       kind !== "titulo" && seen.summary && el("p.resumo", {}, seen.summary),
-      el("p.credito", {}, el("strong", {}, item.source), item.publishedAt && timeTag(item.publishedAt), item.sourceCount > 1 && el("span", {}, `+${plural(item.sourceCount - 1, "fonte", "fontes")}`))));
+      el("p.credito", {}, el("strong", {}, item.source), item.publishedAt && timeTag(item.publishedAt), item.sourceCount > 1 && el("span", {}, `+${plural(item.sourceCount - 1, "fonte", "fontes")}`), caseOf(item.id).length > 1 && el("span", {}, `${caseOf(item.id).length} no mesmo assunto`))));
   pieces.set(key, { signature, node });
   return node;
 }

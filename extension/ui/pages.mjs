@@ -1,5 +1,6 @@
 // Páginas inteiras: resumo do dia, vídeos e perguntas.
-import { buildWeeklyDigest, createWeeklyPrompt, mentionsTerm } from "../sources.mjs";
+import { buildWeeklyDigest, createWeeklyPrompt, isMuted, mentionsTerm } from "../sources.mjs";
+import { searchArchive } from "../arquivo.mjs";
 import { renderMarkdown } from "../markdown.mjs";
 import { localDateKey, translationOf } from "../storage.mjs";
 import { answerQuestion, askWithKey, canAsk, hasOwnAi } from "./ai.mjs";
@@ -110,15 +111,23 @@ const EXAMPLES = ["Quais são as três notícias mais importantes de hoje?", "Qu
 const COMMON = new Set(["para", "qual", "quais", "sobre", "como", "quando", "onde", "mais", "notícia", "notícias", "hoje", "esta", "este", "foram", "quem", "muda", "novo", "novos", "nova", "novas", "ia",
   "que", "uma", "uns", "com", "por", "dos", "das", "nos", "nas", "aos", "seu", "sua", "meu", "são", "tem", "foi", "vai", "ser", "ter", "não", "sim", "ele", "ela", "mas", "nem", "sem", "bem", "the", "and", "for", "dia", "ano", "fez", "faz", "diz", "pra", "era", "há", "já", "só", "de", "da", "do", "em", "no", "na", "os", "as", "um", "se", "ou", "eu", "me", "te", "ao", "é", "is", "of", "to", "in", "on", "at", "by", "or", "an", "it"]);
 
-// Junta primeiro as notícias que citam a pergunta e completa com as mais relevantes.
-export function contextFor(question) {
+// Junta primeiro as notícias que citam a pergunta, depois as antigas que a citam, e completa com as mais relevantes.
+export async function contextFor(question) {
   const items = feedItems();
   // Sigla curta (AMD, GPT, xAI) costuma ser o assunto; palavra de ligação, nunca.
   const words = question.split(/[^\p{L}\p{N}.-]+/u).map((word) => word.replace(/^[.-]+|[.-]+$/g, "")).filter((word) => word.length > 1 && !COMMON.has(word.toLocaleLowerCase("pt-BR")));
   // Palavra curta só vale inteira: "hp" não pode casar com "PHP".
   const cites = (item, word) => (word.length > 3 ? matchesQuery(item, word) : mentionsTerm(item, word) || mentionsTerm(shown(item), word));
-  const hits = items.filter((item) => words.some((word) => cites(item, word)));
-  return [...new Set([...hits.slice(0, 15), ...items])].slice(0, 25);
+  const cited = (item) => words.filter((word) => cites(item, word)).length;
+  const byCitations = (list) => list.map((item) => ({ item, times: cited(item) })).filter(({ times }) => times).sort((a, b) => b.times - a.times).map(({ item }) => item);
+  const hits = byCitations(items);
+  const current = new Set(state.data.snapshot.items.map((item) => item.id));
+  let old = [], partial = false;
+  try {
+    if (words.length) old = byCitations(await searchArchive((item) => !current.has(item.id) && !isMuted(item, state.data.settings.mutedTerms) && cited(item) > 0, { limit: 200 })).slice(0, 8);
+  } catch { partial = true; }
+  // Pouca coisa atual sobre o tema: as antigas não podem ficar atrás de notícia que nada tem a ver.
+  return { items: [...new Set([...hits.slice(0, 12), ...old, ...items])].slice(0, 25).map((item) => (item.translation ? { ...item, ...shown(item) } : item)), partial };
 }
 
 let asking = false;
@@ -135,7 +144,7 @@ async function askOnce(question) {
   const field = document.getElementById("pergunta");
   if (field) field.value = "";
   app.render(true);
-  try { talk.answer = await answerQuestion(talk.question, contextFor(question)); if (!talk.answer) throw new Error("A IA respondeu vazio. Tente de novo."); } catch (error) { talk.error = error.message || "A IA não respondeu."; }
+  try { const context = await contextFor(question); talk.partial = context.partial; talk.answer = await answerQuestion(talk.question, context.items); if (!talk.answer) throw new Error("A IA respondeu vazio. Tente de novo."); } catch (error) { talk.error = error.message || "A IA não respondeu."; }
   if (state.view === "perguntar") app.render(true);
 }
 
@@ -144,9 +153,10 @@ export function askPage() {
   const waiting = talks[0] && !talks[0].answer && !talks[0].error;
   return pageFrame("Perguntar à IA", null,
     el("section.secao", {}, field,
-      el("div.acoes", {}, button("Perguntar", () => ask(field.value), { kind: "primario", id: "enviar-pergunta", disabled: waiting }), el("span.ajuda", {}, "A resposta usa só as notícias da sua Central.")),
+      el("div.acoes", {}, button("Perguntar", () => ask(field.value), { kind: "primario", id: "enviar-pergunta", disabled: waiting }), el("span.ajuda", {}, "A resposta usa só as notícias da sua Central, incluindo as antigas.")),
       !talks.length && el("div.acoes", {}, ...EXAMPLES.map((text) => button(text, () => ask(text))))),
     talks.length > 0 && el("ul.conversa", { "aria-live": "polite" }, ...talks.map((talk) => el("li", {}, el("p.pergunta", {}, talk.question),
       talk.answer ? renderMarkdown(el("div.prosa"), talk.answer) : talk.error ? el("p.falha", {}, talk.error) : el("p.suave", { "aria-busy": "true" }, "Lendo as notícias…"),
+      talk.answer && talk.partial && el("p.ajuda", {}, "As notícias antigas não puderam ser consultadas: a resposta usou só as da lista."),
       talk.answer && el("div.acoes", {}, button("Copiar", () => navigator.clipboard.writeText(talk.answer).then(() => toast("Resposta copiada"), () => toast("O navegador não deixou copiar. Selecione o texto e copie.")), { iconName: "copiar" }))))));
 }

@@ -3,7 +3,7 @@ import { translationOf } from "../storage.mjs";
 import { renderMarkdown } from "../markdown.mjs";
 import { analyze, canAnalyze, canTranslate, translateItem, translateParagraphs } from "./ai.mjs";
 import { readArticle, requestSite } from "./article.mjs";
-import { app, collections, feedItems, findItem, isRead, isSaved, kindLabel, shown, state } from "./state.mjs";
+import { app, caseOf, collections, feedItems, findItem, isRead, isSaved, kindLabel, shown, state } from "./state.mjs";
 import { busy, button, el, iconButton, link, plural, safeImage, send, timeTag, toast } from "./dom.mjs";
 import { message } from "./list.mjs";
 import { videoCard } from "./pages.mjs";
@@ -162,10 +162,19 @@ function analysisPanel(item) {
     el("p.ajuda", {}, "Feita por IA a partir do texto coletado. Pode conter erros: confira na fonte."));
 }
 
+function timeline(item) {
+  const items = caseOf(item.id);
+  if (items.length < 2) return null;
+  return el("section.bloco.nao-imprime", { id: "assunto" }, el("h2", {}, "Linha do tempo do assunto"), el("ol.relacionadas.linha-do-tempo", {}, ...items.map((other) => el("li", {},
+    el("button", { type: "button", "aria-current": other.id === item.id ? "true" : undefined, onclick: () => app.select(other.id, { open: true }) }, el("small", {}, other.publishedAt && timeTag(other.publishedAt), " · ", other.source, other.id === item.id && " · você está nesta"), shown(other).title)))),
+    el("p.ajuda", {}, "Reunidas automaticamente pelos títulos. Pode haver engano."));
+}
+
 function related(item) {
-  const items = relatedStories(item, feedItems());
+  const sameCase = new Set(caseOf(item.id));
+  const items = relatedStories(item, feedItems().filter((other) => !sameCase.has(other)));
   if (!items.length) return null;
-  return el("section.bloco.nao-imprime", {}, el("h2", {}, "Sobre o mesmo assunto"), el("ul.relacionadas", {}, ...items.map((other) => el("li", {},
+  return el("section.bloco.nao-imprime", {}, el("h2", {}, "Veja também"), el("ul.relacionadas", {}, ...items.map((other) => el("li", {},
     el("button", { type: "button", onclick: () => app.select(other.id, { open: true }) }, shown(other).title, el("small", {}, other.source))))));
 }
 
@@ -201,7 +210,7 @@ export function renderReader(force = false) {
   }
   const seen = shown(item);
   const saved = state.data.saved[item.id];
-  const signature = JSON.stringify([item.id, seen, Boolean(saved), saved?.collection, saved?.note, isRead(item.id), readingOf(item.id)?.at, item.sources?.length]);
+  const signature = JSON.stringify([item.id, seen, Boolean(saved), saved?.collection, saved?.note, isRead(item.id), readingOf(item.id)?.at, item.sources?.length, caseOf(item.id).map((other) => shown(other).title)]);
   if (!force && signature === drawn) return;
   const sameItem = box().dataset.id === item.id;
   // Quem está escrevendo uma anotação não pode perder o texto porque chegou notícia.
@@ -230,7 +239,7 @@ export function renderReader(force = false) {
       item.kind !== "reading" && button(reading?.analysis ? "Refazer a análise" : "Analisar com IA", task("analisar", item, () => doAnalyze(item)), { iconName: "leitura", id: "analisar", "aria-busy": busyMark("analisar", item) })),
     analysisPanel(item), fullText(item), savedPanel(item),
     item.videos?.length > 0 && el("section.bloco.nao-imprime", {}, el("h2", {}, "Vídeos sobre isto"), el("div.grade-videos", {}, ...item.videos.map((video) => videoCard(video, "h3")))),
-    sources(item), related(item)));
+    timeline(item), sources(item), related(item)));
   box().scrollTop = sameItem ? scrollTop : 0;
   if (sameItem && focused) (document.getElementById(focused.id) || document.getElementById(FOCUS_NEXT[focused.id]) || box()).focus({ preventScroll: true });
 }

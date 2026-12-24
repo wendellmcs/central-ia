@@ -1,4 +1,6 @@
-import { SORTS, TOPICS, app, isNew, isRead, isSaved, listItems, shown, state, viewLabel } from "./state.mjs";
+import { isMuted } from "../sources.mjs";
+import { searchArchive } from "../arquivo.mjs";
+import { GROUPS, SORTS, TOPICS, app, caseOf, isNew, isRead, isSaved, listItems, matchesQuery, shown, state, topicOf, viewLabel } from "./state.mjs";
 import { arrange, button, el, formatNumber, icon, iconButton, plural, safeImage, timeAgo, timeTag } from "./dom.mjs";
 
 const rows = new Map();
@@ -50,10 +52,11 @@ function createRow(item, seen) {
       el("span.fonte", {}, item.source || "Análise guardada"),
       item.publishedAt && timeTag(item.publishedAt),
       item.sourceCount > 1 && el("span", {}, `+${plural(item.sourceCount - 1, "fonte", "fontes")}`),
+      caseOf(item.id).length > 1 && el("span", {}, `${caseOf(item.id).length} no mesmo assunto`),
       item.score > 0 && el("span", { title: "Votos ou estrelas na origem" }, `▲ ${formatNumber(item.score)}`),
       iconButton("salvar", saved ? "Remover dos salvos" : "Salvar", () => app.toggleSaved(item), { "aria-pressed": String(saved) })),
     el("div.linha-texto", {},
-      el("button.linha-abrir", { onclick: () => app.select(item.id, { open: true }), lang: seen.translated || item.lang === "pt" ? undefined : "en" }, seen.title),
+      el("button.linha-abrir", { onclick: () => app.select(item.id, { open: true }), lang: seen.translated || item.lang === "pt" ? undefined : "en" }, el("span", {}, seen.title)),
       seen.summary && el("p.linha-resumo", {}, seen.summary)),
     photo);
 }
@@ -61,7 +64,7 @@ function createRow(item, seen) {
 // Reaproveita a linha que não mudou: a lista se redesenha sem piscar as imagens nem perder a rolagem.
 function rowFor(item) {
   const seen = shown(item);
-  const signature = JSON.stringify([seen, item.source, item.sourceCount, item.score, item.image, isSaved(item.id), isRead(item.id), isNew(item), timeAgo(item.publishedAt), item.lang, item.url]);
+  const signature = JSON.stringify([seen, item.source, item.sourceCount, caseOf(item.id).length, item.score, item.image, isSaved(item.id), isRead(item.id), isNew(item), timeAgo(item.publishedAt), item.lang, item.url]);
   let row = rows.get(item.id);
   if (row?.signature !== signature) { row = { signature, node: createRow(item, seen) }; rows.set(item.id, row); }
   const active = item.id === state.selectedId;
@@ -93,20 +96,60 @@ export function emptyState() {
 
 export const message = (iconName, title, text, action) => el("div.vazio", {}, icon(iconName), el("h2", {}, title), el("p", {}, text), action);
 
+const OLDER_MAX = 50;
+let older = { key: "", items: [] };
+let olderTimer = 0;
+
+// Só as listas de notícias alcançam o que já saiu delas; salvos e análises não saem.
+function findOlder(again = false) {
+  const { view, query, topic } = state;
+  const group = GROUPS[view.replace("grupo:", "")];
+  const key = query.trim().length > 1 && (view === "hoje" || group) ? JSON.stringify([view, query.trim(), topic]) : "";
+  if (key === older.key && !again) return;
+  clearTimeout(olderTimer);
+  const search = older = { key, items: [], pending: Boolean(key) };
+  if (!key) return;
+  // Espera a pessoa parar de digitar.
+  olderTimer = setTimeout(async () => {
+    try {
+      search.items = await searchArchive((item) => matchesQuery(item, query) && (!group || group.test(item)) && (!topic || topicOf(item) === topic) && !isMuted(item, state.data.settings.mutedTerms), { limit: 300 });
+      for (const item of search.items) state.archived.set(item.id, item);
+    } catch { search.failed = true; }
+    search.pending = false;
+    if (search === older && !document.getElementById("lista").hidden) app.render();
+  }, 200);
+}
+
+function olderSection(items, box) {
+  const section = box.querySelector(":scope > .mais-antigas") || el("section.mais-antigas", {}, el("h2", {}, "Mais antigas"), el("p.suave", { role: "status" }), el("ul"));
+  const [, status, list] = section.children;
+  const text = older.pending ? "Procurando nas notícias antigas…" : older.failed ? "Não deu para consultar as notícias antigas. " : !items.length ? "Nenhuma notícia antiga com estas palavras." : items.length === OLDER_MAX ? `As ${OLDER_MAX} mais recentes. Use mais palavras para chegar às outras.` : "Já saíram da lista, mas continuam guardadas aqui.";
+  if (status.textContent !== text || older.failed) status.replaceChildren(text, older.failed ? button("Tentar de novo", () => { findOlder(true); renderList(); }, { kind: "texto", id: "tentar-antigas" }) : "");
+  arrange(list, items.map(rowFor));
+  return section;
+}
+
 export function renderList() {
   const box = document.getElementById("lista-corpo");
   const before = visible;
   const items = listItems();
-  visible = items.map((item) => item.id);
+  findOlder();
+  const current = new Set(state.data.snapshot.items.map((item) => item.id));
+  const old = older.items.filter((item) => !current.has(item.id)).slice(0, OLDER_MAX);
+  visible = [...items, ...old].map((item) => item.id);
   const { scrollTop } = box;
   const focused = box.contains(document.activeElement) ? document.activeElement : null;
   const focusId = focused?.closest(".linha")?.dataset.id;
   const focusClass = focused?.classList.contains("botao-icone") ? ".botao-icone" : ".linha-abrir";
+  const parts = [];
   if (items.length) {
-    let list = box.querySelector(":scope > ul");
-    if (!list) { list = el("ul"); box.replaceChildren(list); }
+    const list = box.querySelector(":scope > ul") || el("ul");
     arrange(list, items.map(rowFor));
-  } else box.replaceChildren(emptyState());
+    parts.push(list);
+  }
+  // "Nada encontrado" só depois de procurar em tudo.
+  if (older.key && (items.length || old.length || older.pending || older.failed)) parts.push(olderSection(old, box));
+  arrange(box, parts.length ? parts : [emptyState()]);
   box.scrollTop = scrollTop;
   if (focused) {
     // A linha em foco pode ter saído da lista: o teclado segue na que ficou no lugar dela.
@@ -117,7 +160,7 @@ export function renderList() {
   const status = document.getElementById("situacao");
   if (status) {
     const { generatedAt } = state.data.snapshot;
-    const text = state.refreshing ? "Buscando notícias…" : `${plural(items.length, "notícia", "notícias")}${generatedAt ? ` · atualizado ${timeAgo(generatedAt)}` : ""}`;
+    const text = state.refreshing ? "Buscando notícias…" : `${plural(items.length, "notícia", "notícias")}${old.length ? ` e ${plural(old.length, "antiga", "antigas")}` : ""}${generatedAt ? ` · atualizado ${timeAgo(generatedAt)}` : ""}`;
     if (status.textContent !== text) status.textContent = text;
   }
 }

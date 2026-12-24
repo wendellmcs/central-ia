@@ -1,5 +1,5 @@
 // O que a tela sabe e como escolhe o que mostrar. Nada aqui mexe no DOM.
-import { ALL_SOURCES, clusterStoriesLocally, isMuted } from "../sources.mjs";
+import { ALL_SOURCES, clusterStoriesLocally, groupStories, isMuted } from "../sources.mjs";
 import { STORAGE_KEYS, listReadingItems, translationOf } from "../storage.mjs";
 
 export const state = {
@@ -15,6 +15,8 @@ export const state = {
   since: "",
   refreshing: false,
   originals: new Set(),
+  // Antigas que a busca trouxe: continuam abrindo mesmo depois de a busca mudar.
+  archived: new Map(),
 };
 
 // Preenchido por dashboard.js: deixa os módulos de tela pedirem uma ação sem importar uns aos outros.
@@ -52,7 +54,7 @@ const fold = (text) => String(text || "").toLocaleLowerCase("pt-BR").normalize("
 
 // Título e resumo como a pessoa vê: em português quando há tradução, no original se ela pediu.
 export function shown(item) {
-  const translated = item.lang === "pt" || state.originals.has(item.id) ? null : translationOf(state.data.translations, item.id);
+  const translated = item.lang === "pt" || state.originals.has(item.id) ? null : translationOf(state.data.translations, item.id) || item.translation;
   return { title: translated?.title || item.title, summary: translated?.summary || item.summary, translated: Boolean(translated?.title) };
 }
 
@@ -76,6 +78,21 @@ export function feedItems() {
   const { enabledFeeds, customFeeds, mutedTerms } = state.data.settings;
   const active = new Set([...enabledFeeds, ...customFeeds.filter((feed) => feed.enabled).map((feed) => feed.id)]);
   return state.data.snapshot.items.filter((item) => active.has(item.sourceId) && !isMuted(item, mutedTerms));
+}
+
+// As outras notícias do mesmo caso, da mais antiga para a mais nova, com esta no meio. Vale o título em
+// português quando já há tradução: é o que aproxima uma fonte brasileira de uma estrangeira.
+let cases = { byId: new Map() };
+export function caseOf(id) {
+  const { snapshot, settings, translations } = state.data;
+  if (cases.snapshot !== snapshot || cases.settings !== settings || cases.translations !== translations) {
+    const items = feedItems();
+    const byId = new Map(items.map((item) => [item.id, item]));
+    const groups = groupStories(items.map((item) => { const translated = item.lang === "pt" ? null : translationOf(translations, item.id); return translated?.title ? { ...item, title: translated.title, summary: translated.summary || item.summary } : item; }))
+      .map((group) => group.map((item) => byId.get(item.id)).sort((a, b) => byDate(b, a)));
+    cases = { snapshot, settings, translations, byId: new Map(groups.flatMap((group) => group.map((item) => [item.id, group]))) };
+  }
+  return cases.byId.get(id) || [];
 }
 
 // O nome da coleção é livre e pode ter dois-pontos: só o primeiro separa.
@@ -125,7 +142,7 @@ export const collections = () => [...new Set(Object.values(state.data.saved).map
 export function findItem(id) {
   return state.data.snapshot.items.find((item) => item.id === id) || state.data.saved[id]?.item
     || state.data.digests.flatMap((digest) => digest.items).find((item) => item.id === id)
-    || listReadingItems(state.data.readings).find((item) => item.id === id) || null;
+    || listReadingItems(state.data.readings).find((item) => item.id === id) || state.archived.get(id) || null;
 }
 
 export function viewLabel(view = state.view) {

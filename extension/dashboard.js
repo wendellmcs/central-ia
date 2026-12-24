@@ -39,7 +39,21 @@ function layout() {
   if (isPage()) root.dataset.tela = "pagina"; else if (state.reading) root.dataset.tela = "materia"; else if (["pagina", "materia"].includes(root.dataset.tela)) root.dataset.tela = "lista";
 }
 
+// Trocar a peça entre apertar e soltar engole o clique: todo desenho espera o botão subir.
+let pressed = false, owed = false;
+addEventListener("pointerdown", () => { pressed = true; }, true);
+const release = () => {
+  pressed = false;
+  // Depois do clique, que vem logo em seguida.
+  setTimeout(() => { if (owed) app.render(); if (touchedSince.size) drawChanges(); });
+};
+for (const name of ["pointerup", "pointercancel"]) addEventListener(name, release, true);
+// Sem captura: só a janela perdendo o foco, não cada campo.
+addEventListener("blur", release);
+
 app.render = () => {
+  owed = pressed;
+  if (pressed) return;
   renderMenu();
   layout();
   if (isPage()) { drawPage(); return; }
@@ -92,6 +106,8 @@ app.back = () => {
 
 app.toggleSaved = async (item) => {
   const before = state.data.saved[item.id];
+  // Notícia antiga traz a tradução junto; ao salvar, ela volta para onde os salvos a procuram.
+  if (!before && item.translation && !await quiet(send("SAVE_TRANSLATIONS", { entries: [{ id: item.id, ...item.translation }] }))) return;
   if (!await quiet(send("TOGGLE_SAVED", { item }))) return;
   if (before) toast("Removida dos salvos", { label: "Desfazer", run: async () => { await quiet(send("TOGGLE_SAVED", { item })); await quiet(send("UPDATE_SAVED", { id: item.id, collection: before.collection, note: before.note })); } });
   else toast("Salva");
@@ -239,9 +255,14 @@ chrome.storage.onChanged.addListener((changes, area) => {
   applyStorageChanges(changes).forEach((field) => touchedSince.add(field));
   // O foco vale na hora em que a mudança chega, não quando a tela é desenhada.
   if (changes[STORAGE_KEYS.settings] && !document.hasFocus()) fromOutside = true;
-  if (!touchedSince.size || pending) return;
+  if (touchedSince.size) drawChanges();
+});
+
+function drawChanges() {
+  if (pending) return;
   pending = requestAnimationFrame(() => {
     pending = 0;
+    if (pressed) return;
     const fields = new Set(touchedSince);
     touchedSince.clear();
     const outside = fromOutside;
@@ -260,7 +281,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     renderList();
     renderReader();
   });
-});
+}
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden && state.data) { send("VISITED").catch(() => {}); if (!isPage() && !state.reading) renderList(); } });
 window.addEventListener("focus", findNormalWindow);

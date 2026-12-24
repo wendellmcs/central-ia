@@ -614,6 +614,95 @@ export function recommendVideos(item, videos = [], count = 3) {
   return ranked.filter((entry) => entry.score > 0).slice(0, count).map((entry) => entry.video);
 }
 
+// Quem é quem: produto e dona contam como o mesmo nome, e donas diferentes são casos diferentes.
+const COMPANIES = {
+  openai: "openai chatgpt gpt codex sora", anthropic: "anthropic claude opus sonnet", google: "google gemini deepmind", microsoft: "microsoft copilot",
+  meta: "meta llama muse", nvidia: "nvidia", amazon: "amazon aws bedrock sagemaker", apple: "apple siri", deepseek: "deepseek", mistral: "mistral", xai: "xai grok",
+  samsung: "samsung", sony: "sony", alibaba: "alibaba qwen", ibm: "ibm granite",
+};
+const COMPANY_OF = new Map(Object.entries(COMPANIES).flatMap(([company, names]) => names.split(" ").map((name) => [name, company])));
+// Palavra que aparece em qualquer notícia de IA não diz de que caso ela trata.
+const COMMON_WORDS = new Set(("para como sobre apos mais pode podem quer nova novo novas novos modelo modelos entre pela pelo esta este dados inteligencia artificial que com uma por dos das nao seu sua sem ter ser aos nas nos uso usar anos agora diz tem foi sao ela ele ias agente agentes empresa empresas "
+  + "the and for are you can how why not has was its but with from that this your into will have than their what when model models intelligence agent agents using use make made says say got get out our one now show ask tell").split(" "));
+const DAY_MS = 86_400_000;
+// Afinado em 338 notícias reais de uma semana: abaixo disto começam a se juntar casos só parecidos.
+const CASE_LIKENESS = 0.24;
+
+// O que uma notícia tem a dizer sobre o seu caso. Guardado por título: a tela pergunta a cada desenho.
+const casePrints = new Map();
+function casePrint(item) {
+  const text = `${item.title}|${item.summary || ""}`;
+  const known = casePrints.get(text);
+  if (known) return known;
+  const words = new Map(), companies = new Set();
+  const read = (source, weight) => {
+    for (const word of normalizeTitle(source).split(" ")) {
+      const company = COMPANY_OF.get(word);
+      if (company && weight === 1) companies.add(company);
+      if (word.length < 3 || COMMON_WORDS.has(word) || /^\d+$/.test(word)) continue;
+      // Só o começo da palavra: "adia" e "adiamento", "biologists" e "biólogos" contam juntas.
+      const key = company || word.slice(0, 6);
+      if (!words.has(key)) words.set(key, weight);
+    }
+  };
+  read(item.title, 1);
+  read(String(item.summary || "").slice(0, 300), 0.4);
+  const versions = new Set([...String(item.title).matchAll(/\p{L}[\s\-‑]?(\d{1,2}(?:\.\d+)*)(?![\d%.]*\p{L}|\d|%)/gu)].map((match) => match[1]));
+  const print = { words, companies, versions };
+  if (casePrints.size > 3000) casePrints.clear();
+  casePrints.set(text, print);
+  return print;
+}
+
+const apart = (first, second) => first.size > 0 && second.size > 0 && ![...first].some((value) => second.has(value));
+
+// Liga as notícias que contam o mesmo caso com títulos diferentes. Nada é fundido nem escondido, e na dúvida
+// ficam separadas: versões ou empresas diferentes nunca se juntam. Devolve só os casos com duas ou mais.
+export function groupStories(items = [], { days = 3 } = {}) {
+  const frequency = new Map();
+  const prints = items.map((item) => ({ ...casePrint(item), item, time: timeOf(item.publishedAt) }));
+  for (const { words } of prints) for (const word of words.keys()) frequency.set(word, (frequency.get(word) || 0) + 1);
+  for (const print of prints) {
+    print.weights = new Map();
+    let sum = 0;
+    for (const [word, weight] of print.words) { const value = weight * Math.log(1 + items.length / frequency.get(word)); print.weights.set(word, value); sum += value * value; }
+    print.size = Math.sqrt(sum) || 1;
+  }
+  const same = (first, second) => {
+    if (!(Math.abs(first.time - second.time) <= days * DAY_MS) || apart(first.companies, second.companies) || apart(first.versions, second.versions)) return 0;
+    let dot = 0, shared = 0, company = 0;
+    for (const [word, value] of first.weights) {
+      const other = second.weights.get(word);
+      if (!other) continue;
+      dot += value * other;
+      if (first.words.get(word) !== 1 || second.words.get(word) !== 1) continue;
+      if (first.companies.has(word)) company = 1; else shared += 1;
+    }
+    const likeness = dot / first.size / second.size;
+    // Quem publica em série (a mesma fonte, repositórios, estudos) repete palavras sem repetir o caso.
+    const serial = first.item.sourceId === second.item.sourceId || BULK_KINDS.includes(first.item.kind) || BULK_KINDS.includes(second.item.kind);
+    if (serial) return shared >= 3 && likeness >= 0.3 ? likeness : 0;
+    return (shared >= 2 && likeness >= CASE_LIKENESS) || (shared + company >= 2 && likeness >= 0.3) ? likeness : 0;
+  };
+  const cases = [], caseOf = [], index = new Map(), common = Math.max(12, items.length * 0.08);
+  prints.forEach((print, at) => {
+    const candidates = new Set();
+    for (const [word, weight] of print.words) if (weight === 1 && frequency.get(word) <= common) for (const other of index.get(word) || []) candidates.add(caseOf[other]);
+    let best = null, bestLikeness = 0;
+    for (const group of candidates) {
+      const likeness = group.map((other) => same(print, prints[other]));
+      const top = Math.max(...likeness);
+      // Parecer com um só não basta: em corrente, casos vizinhos virariam um caso só.
+      if (top > bestLikeness && likeness.filter(Boolean).length * 2 >= group.length) { best = group; bestLikeness = top; }
+    }
+    if (best) best.push(at); else cases.push(best = [at]);
+    caseOf[at] = best;
+    // Um caso exige palavras em comum nos títulos: só elas entram no índice.
+    for (const [word, weight] of print.words) if (weight === 1) { const list = index.get(word); if (list) list.push(at); else index.set(word, [at]); }
+  });
+  return cases.filter((group) => group.length > 1).map((group) => group.map((at) => items[at]));
+}
+
 export function relatedStories(item, items = [], count = 4) {
   const own = titleTokens(item);
   return items.filter((other) => other.id !== item.id)
