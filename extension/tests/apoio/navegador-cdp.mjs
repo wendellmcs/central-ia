@@ -82,6 +82,8 @@ export async function abrirNavegador({ nome, extensao, porta }) {
   const processo = spawn(executavel, [
     "--headless=new", "--remote-debugging-pipe", "--enable-unsafe-extension-debugging",
     `--user-data-dir=${perfil}`, "--no-first-run", "--no-default-browser-check", "--disable-sync",
+    // No Windows, o Edge pode se reiniciar ao abrir e soltar os canais por onde o teste fala com ele.
+    ...(nome === "edge" ? ["--edge-skip-compat-layer-relaunch"] : []),
     // Sem porta, o navegador usa a internet de verdade.
     ...(porta ? ["--ignore-certificate-errors", `--host-resolver-rules=MAP * 127.0.0.1:${porta}`] : []),
     "--window-size=1440,900", "about:blank",

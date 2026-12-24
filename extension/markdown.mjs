@@ -1,3 +1,5 @@
+import { canonicalUrl } from './sources.mjs';
+
 const SAFE_PROTOCOLS = new Set(['http:', 'https:']);
 
 export function safeMarkdownUrl(value = '') {
@@ -51,7 +53,7 @@ export function parseMarkdown(input = '') {
   return blocks;
 }
 
-function appendInline(parent, value) {
+function appendInline(parent, value, known) {
   const text = String(value);
   const pattern = /(\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`|\[([^\]]+)\]\(([^)]+)\)|\*([^*\n]+)\*|_([^_\n]+)_)/g;
   let cursor = 0;
@@ -62,7 +64,7 @@ function appendInline(parent, value) {
     else if (match[4]) { const code = document.createElement('code'); code.textContent = match[4]; parent.append(code); }
     else if (match[5]) {
       const url = safeMarkdownUrl(match[6]);
-      if (url) { const link = document.createElement('a'); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = match[5]; parent.append(link); }
+      if (url && known.has(canonicalUrl(url))) { const link = document.createElement('a'); link.href = url; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = match[5]; parent.append(link); }
       else parent.append(document.createTextNode(match[5]));
     } else if (match[7] || match[8]) { const em = document.createElement('em'); em.textContent = match[7] || match[8]; parent.append(em); }
     cursor = match.index + match[0].length;
@@ -70,15 +72,17 @@ function appendInline(parent, value) {
   if (cursor < text.length) parent.append(document.createTextNode(text.slice(cursor)));
 }
 
-export function renderMarkdown(container, input) {
+// Uma notícia pode induzir a IA a escrever um link falso: só vira link o endereço de alguma das notícias em `items`.
+export function renderMarkdown(container, input, items = []) {
+  const known = new Set(items.flatMap((item) => [item.url, ...(item.sources || []).map((source) => source.url)]).filter(Boolean).map(canonicalUrl));
   container.replaceChildren();
   for (const block of parseMarkdown(input)) {
     let element;
-    if (block.type === 'heading') { element = document.createElement(`h${Math.min(4, block.level + 1)}`); appendInline(element, block.text); }
+    if (block.type === 'heading') { element = document.createElement(`h${Math.min(4, block.level + 1)}`); appendInline(element, block.text, known); }
     else if (block.type === 'code') { element = document.createElement('pre'); const code = document.createElement('code'); if (block.language) code.dataset.language = block.language; code.textContent = block.text; element.append(code); }
-    else if (block.type === 'quote') { element = document.createElement('blockquote'); appendInline(element, block.text); }
-    else if (block.type === 'ul' || block.type === 'ol') { element = document.createElement(block.type); block.items.forEach((item) => { const li = document.createElement('li'); appendInline(li, item); element.append(li); }); }
-    else { element = document.createElement('p'); appendInline(element, block.text); }
+    else if (block.type === 'quote') { element = document.createElement('blockquote'); appendInline(element, block.text, known); }
+    else if (block.type === 'ul' || block.type === 'ol') { element = document.createElement(block.type); block.items.forEach((item) => { const li = document.createElement('li'); appendInline(li, item, known); element.append(li); }); }
+    else { element = document.createElement('p'); appendInline(element, block.text, known); }
     container.append(element);
   }
   return container;

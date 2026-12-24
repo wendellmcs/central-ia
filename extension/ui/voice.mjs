@@ -10,8 +10,8 @@ globalThis.speechSynthesis?.getVoices();
 
 export const canSpeak = () => "speechSynthesis" in globalThis;
 export const playing = () => now && { id: now.id, track: now.tracks[now.at], at: now.at, total: now.tracks.length, part: now.part, parts: now.tracks[now.at].parts.length, paused: now.paused };
-// Vale para o conjunto ("Ouvir o dia") e para a notícia que está sendo lida agora.
-export const speaks = (id) => Boolean(now) && (now.id === id || now.tracks[now.at].newsId === id);
+// Vale para o conjunto ("Ouvir o dia") e para a notícia que está sendo lida agora, não para a que já passou.
+export const speaks = (id) => Boolean(now) && (now.tracks[now.at].newsId === id || (now.id === id && !now.tracks.some((track) => track.newsId === id)));
 
 // As instaladas no computador primeiro: as da internet recebem o texto lido.
 export function voicesFor(lang) {

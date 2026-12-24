@@ -20,7 +20,8 @@ const PAIR = { sourceLanguage: "en", targetLanguage: "pt" };
 const SUMMARY = { type: "key-points", format: "plain-text", length: "medium", expectedInputLanguages: ["en"], outputLanguage: "en" };
 const CHAT = { expectedInputs: [{ type: "text", languages: ["en"] }], expectedOutputs: [{ type: "text", languages: ["en"] }] };
 
-const APIS = { translator: ["Translator", PAIR], toEnglish: ["Translator", { sourceLanguage: "pt", targetLanguage: "en" }], summarizer: ["Summarizer", SUMMARY], chat: ["LanguageModel", CHAT] };
+// O trabalho automático tem sessões só dele: quando uma trava e é descartada, o pedido da pessoa não cai junto.
+const APIS = { translator: ["Translator", PAIR], translatorAuto: ["Translator", PAIR], summarizerAuto: ["Summarizer", SUMMARY], toEnglish: ["Translator", { sourceLanguage: "pt", targetLanguage: "en" }], summarizer: ["Summarizer", SUMMARY], chat: ["LanguageModel", CHAT] };
 
 // Em alguns computadores o navegador nunca responde a esta pergunta: sem o prazo, o botão ficaria travado.
 export async function browserAvailability(kind) {
@@ -55,9 +56,13 @@ function drop(kind) {
   sessions.delete(kind);
 }
 
-let asked = 0, stopPreparing = () => {};
-// Para o preparo automático e libera a memória do modelo, a não ser que a pessoa tenha pedido uma análise agora.
-export function interrupt() { stopPreparing(new Error("Preparo interrompido.")); if (!asked) drop("summarizer"); }
+const asked = new Set();
+// Enquanto a pessoa espera uma análise, o preparo automático não começa outra.
+export const quietTime = async () => { while (asked.size) await Promise.allSettled([...asked]); };
+
+let stopPreparing = () => {};
+// Para o preparo automático e libera a memória do modelo dele.
+export function interrupt() { stopPreparing(new Error("Preparo interrompido.")); drop("summarizerAuto"); }
 
 // A IA do navegador às vezes não responde: passado o prazo, a sessão é descartada e a tela volta a funcionar.
 async function runLocal(kind, work, ms = 60_000) {
@@ -67,7 +72,7 @@ async function runLocal(kind, work, ms = 60_000) {
   try { return await Promise.race([browserSession(kind).then(work), deadline]); } finally { clearTimeout(timer); }
 }
 
-const translateText = async (text) => (text ? runLocal("translator", (translator) => translator.translate(text)) : "");
+const translateText = async (text, auto = "") => (text ? runLocal(`translator${auto}`, (translator) => translator.translate(text)) : "");
 
 let translating = null;
 
@@ -83,7 +88,7 @@ export function translateFeed() {
       const entries = [];
       for (const item of pending) {
         tried.add(item.id);
-        try { entries.push({ id: item.id, title: await translateText(item.title), summary: await translateText(item.summary) }); } catch { if (!state.data.settings.browserAi) break; /* desligada no meio: não é falha */ failed += 1; /* fica no original; a próxima coleta tenta de novo */ }
+        try { entries.push({ id: item.id, title: await translateText(item.title, "Auto"), summary: await translateText(item.summary, "Auto") }); } catch { if (!state.data.settings.browserAi) break; /* desligada no meio: não é falha */ failed += 1; /* fica no original; a próxima coleta tenta de novo */ }
       }
       for (const entry of entries) state.data.translations[`${entry.id}|pt-BR`] = entry;
       if (entries.length) await send("SAVE_TRANSLATIONS", { entries });
@@ -155,15 +160,16 @@ export async function analyze(item, text = "") {
     await send("SAVE_READING", { entry: { ...entry, id: item.id } });
     return;
   }
-  asked += 1;
-  try { await send("SAVE_READING", { entry: { id: item.id, analysis: await keyPoints(source) } }); } finally { asked -= 1; }
+  const work = keyPoints(source).then((analysis) => send("SAVE_READING", { entry: { id: item.id, analysis } }));
+  asked.add(work);
+  try { await work; } finally { asked.delete(work); }
 }
 
-const keyPoints = async ({ title, summary }) => translateText(await runLocal("summarizer", (summarizer) => summarizer.summarize(`${title}\n\n${summary}`), 180_000));
+const keyPoints = async ({ title, summary }, auto = "") => translateText(await runLocal(`summarizer${auto}`, (summarizer) => summarizer.summarize(`${title}\n\n${summary}`), 180_000), auto);
 
 // O mesmo, sem ninguém pedir: sempre de graça, mesmo que haja uma chave.
 export async function preparePoints(item) {
-  const analysis = await Promise.race([keyPoints(item), new Promise((_, reject) => { stopPreparing = reject; })]);
+  const analysis = await Promise.race([keyPoints(item, "Auto"), new Promise((_, reject) => { stopPreparing = reject; })]);
   await send("SAVE_READING", { entry: { id: item.id, analysis, auto: true } });
 }
 

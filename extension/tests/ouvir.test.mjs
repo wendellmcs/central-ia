@@ -83,6 +83,8 @@ test("pôr na fila: entra depois, sem repetir; sem nada tocando, começa", () =>
   assert.equal(voice.enqueue(b), "already");
   assert.equal(voice.playing().total, 2);
   assert.equal(voice.playing().track.newsId, "a");
+  voice.skip(1);
+  assert.ok(voice.speaks("b") && !voice.speaks("a"), "“Parar” só na notícia que está tocando");
 });
 
 test("velocidade nova vale na hora, a partir da mesma frase", () => {

@@ -84,7 +84,7 @@ export function frontPage() {
   order = lead ? [lead, ...cards, ...brief, ...groups.flatMap(({ picked }) => picked)].map((item) => item.id) : [];
   const speaking = speaks(LISTEN);
   const top = el("header.pagina-topo.capa-topo", {},
-    iconButton("menu", "Abrir o menu", app.openMenu, { className: "botao-icone so-estreito" }),
+    iconButton("menu", "Abrir o menu", app.openMenu, { className: "botao-icone so-estreito", id: "menu-capa" }),
     el("h1", {}, today()),
     el("span.suave.capa-situacao", { role: "status" }, state.refreshing ? "Buscando notícias…" : snapshot.generatedAt ? `Atualizado ${timeAgo(snapshot.generatedAt)}` : ""),
     lead && canSpeak() && button(speaking ? "Parar" : "Ouvir o dia", () => listen(front, digest), { iconName: speaking ? "parar" : "ouvir", id: "ouvir-dia" }),
@@ -95,12 +95,12 @@ export function frontPage() {
     el("div.capa-abertura", {},
       story(lead, "manchete", "h2"),
       (digest || brief.length > 0) && el("section.minuto", {}, el("h2", {}, "O dia em 1 minuto"),
-        digest ? [renderMarkdown(el("div.prosa"), digest.text), el("p.ajuda", {}, "Escrito por IA. Pode conter erros: confira nas fontes.")]
+        digest ? [renderMarkdown(el("div.prosa"), digest.text, digest.items), el("p.ajuda", {}, "Escrito por IA. Pode conter erros: confira nas fontes.")]
           : brief.map((item) => story(item, "titulo", "h3")))),
     cards.length > 0 && el("div.capa-cartoes", {}, ...cards.map((item) => story(item, "cartao", "h2"))),
     digest && brief.length > 0 && el("section.capa-tambem", {}, el("h2", {}, "Também hoje"), el("div.capa-tambem-lista", {}, ...brief.map((item) => story(item, "titulo", "h3")))),
     el("div.capa-assuntos", {}, ...groups.map(({ id, label, total, picked }) => el("section.bloco-assunto", {},
-      el("div.bloco-topo", {}, el("h2", {}, label), el("button.ver-todas", { onclick: () => app.go(`grupo:${id}`), "aria-label": `Ver ${plural(total, "notícia", "notícias")}: ${label}` }, "Ver ", String(total), icon("seguir"))),
+      el("div.bloco-topo", {}, el("h2", {}, label), el("button.ver-todas", { id: `ver-${id}`, onclick: () => app.go(`grupo:${id}`), "aria-label": `Ver ${plural(total, "notícia", "notícias")}: ${label}` }, "Ver ", String(total), icon("seguir"))),
       ...picked.map((item, index) => story(item, index === 0 && pictured(item) ? "cartao" : "titulo", "h3"))))),
   )];
 }

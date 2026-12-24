@@ -57,6 +57,9 @@ export const redraw = (id) => {
   if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
 };
 
+// A lista de vozes chega depois de a página abrir: sem isto, o aviso de "sem voz em português" ficaria na tela.
+globalThis.speechSynthesis?.addEventListener?.("voiceschanged", () => { if (state.view === "ajustes") redraw("aparencia"); });
+
 const INDEX = [
   section("ia", "Inteligência artificial", aiSection),
   section("fontes", "Fontes", sourcesSection),
@@ -420,7 +423,7 @@ function dataSection() {
     el("p.suave", {}, "Tudo fica neste navegador. Não há conta, servidor nosso nem rastreamento. A Central só fala com as fontes ligadas, com os sites que você autorizar e com a IA que você escolher. As imagens e miniaturas vêm direto de quem publicou."),
     el("div.acoes", {},
       button("Baixar cópia de segurança", (event) => busy(event.currentTarget, async () => download(fileName("copia", "json"), JSON.stringify(await buildBackup(SOURCE_IDS), null, 2), "application/json")), { iconName: "baixar", id: "baixar-copia" }),
-      button("Restaurar cópia", () => pickFile(".json", async (text) => { const { saved, left } = await send("RESTORE_BACKUP", { backup: JSON.parse(text) }); await app.reload(); toast(`Cópia restaurada: ${plural(saved, "notícia salva", "notícias salvas")}${left ? `. ${plural(left, "não coube", "não couberam")} no limite de 500` : ""}`); })),
+      button("Restaurar cópia", () => pickFile(".json", async (text) => { const { saved, left, quotesLeft } = await send("RESTORE_BACKUP", { backup: JSON.parse(text) }); await app.reload(); toast(`Cópia restaurada: ${plural(saved, "notícia salva", "notícias salvas")}${left ? `. ${plural(left, "não coube", "não couberam")} no limite de 500` : ""}${quotesLeft ? `. ${plural(quotesLeft, "trecho marcado ficou de fora", "trechos marcados ficaram de fora")}: cabem 40 por notícia` : ""}`); })),
       button("Exportar salvos em Markdown", exportSaved)),
     el("p.ajuda", {}, "A cópia leva salvos, anotações, fontes e ajustes. Leva também o seu gosto. As notícias antigas, a chave e o endereço da IA ficam de fora."),
     el("div.acoes", {}, button("Apagar tudo", confirmErase, { kind: "perigo", id: "apagar-tudo" })),

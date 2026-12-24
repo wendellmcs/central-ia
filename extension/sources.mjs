@@ -78,6 +78,10 @@ export function canonicalUrl(value = "") {
   return `${url.origin.toLowerCase()}${url.pathname.replace(/\/$/, "")}${url.search}`;
 }
 
+// Há sites que trocam de página só depois do #: para quem guarda, são endereços diferentes.
+export const pageRoute = (value) => { const hash = safeHttpUrl(value)?.hash || ""; return /^#[!/]/.test(hash) ? hash : ""; };
+export const pageAddress = (value) => (canonicalUrl(value) ? canonicalUrl(value) + pageRoute(value) : "");
+
 export function normalizeTitle(value = "") {
   return String(value).toLocaleLowerCase("pt-BR").normalize("NFD")
     .replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9\s]/g, " ")
@@ -621,6 +625,8 @@ const COMPANIES = {
   samsung: "samsung", sony: "sony", alibaba: "alibaba qwen", ibm: "ibm granite",
 };
 const COMPANY_OF = new Map(Object.entries(COMPANIES).flatMap(([company, names]) => names.split(" ").map((name) => [name, company])));
+// Nomes que separam dois produtos da mesma dona.
+const PRODUCTS = new Set("opus sonnet haiku codex sora flash pro".split(" "));
 // Palavra que aparece em qualquer notícia de IA não diz de que caso ela trata.
 export const COMMON_WORDS = new Set(("para como sobre apos mais pode podem quer nova novo novas novos modelo modelos entre pela pelo esta este dados inteligencia artificial que com uma por dos das nao seu sua sem ter ser aos nas nos uso usar anos agora diz tem foi sao ela ele ias agente agentes empresa empresas "
   + "the and for are you can how why not has was its but with from that this your into will have than their what when model models intelligence agent agents using use make made says say got get out our one now show ask tell").split(" "));
@@ -635,6 +641,7 @@ function casePrint(item) {
   const known = casePrints.get(text);
   if (known) return known;
   const words = new Map(), companies = new Set();
+  const products = new Set(normalizeTitle(item.title).split(" ").filter((word) => PRODUCTS.has(word)));
   const read = (source, weight) => {
     for (const word of normalizeTitle(source).split(" ")) {
       const company = COMPANY_OF.get(word);
@@ -647,8 +654,8 @@ function casePrint(item) {
   };
   read(item.title, 1);
   read(String(item.summary || "").slice(0, 300), 0.4);
-  const versions = new Set([...String(item.title).matchAll(/\p{L}[\s\-‑]?(\d{1,2}(?:\.\d+)*)(?![\d%.]*\p{L}|\d|%)/gu)].map((match) => match[1]));
-  const print = { words, companies, versions };
+  const versions = new Set([...String(item.title).matchAll(/\p{L}[\s\-‑]?(\d{1,2}(?:\.\d+)*o?)(?![\d%.]*\p{L}|\d|%)/gu)].map((match) => match[1]));
+  const print = { words, companies, products, versions };
   if (casePrints.size > 3000) casePrints.clear();
   casePrints.set(text, print);
   return print;
@@ -657,7 +664,7 @@ function casePrint(item) {
 const apart = (first, second) => first.size > 0 && second.size > 0 && ![...first].some((value) => second.has(value));
 
 // Liga as notícias que contam o mesmo caso com títulos diferentes. Nada é fundido nem escondido, e na dúvida
-// ficam separadas: versões ou empresas diferentes nunca se juntam. Devolve só os casos com duas ou mais.
+// ficam separadas: versões, produtos ou empresas diferentes nunca se juntam. Devolve só os casos com duas ou mais.
 export function groupStories(items = [], { days = 3 } = {}) {
   const frequency = new Map();
   const prints = items.map((item) => ({ ...casePrint(item), item, time: timeOf(item.publishedAt) }));
@@ -669,7 +676,7 @@ export function groupStories(items = [], { days = 3 } = {}) {
     print.size = Math.sqrt(sum) || 1;
   }
   const same = (first, second) => {
-    if (!(Math.abs(first.time - second.time) <= days * DAY_MS) || apart(first.companies, second.companies) || apart(first.versions, second.versions)) return 0;
+    if (!(Math.abs(first.time - second.time) <= days * DAY_MS) || apart(first.companies, second.companies) || apart(first.products, second.products) || apart(first.versions, second.versions)) return 0;
     let dot = 0, shared = 0, company = 0;
     for (const [word, value] of first.weights) {
       const other = second.weights.get(word);

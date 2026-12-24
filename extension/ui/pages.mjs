@@ -62,7 +62,7 @@ export function digestPage() {
         app.render();
       }), { iconName: "leitura" })),
       note && el("p.ajuda", {}, note),
-      renderMarkdown(el("div.prosa"), weekText?.text || local));
+      renderMarkdown(el("div.prosa"), weekText?.text || local, state.data.weekLog.flatMap((entry) => entry.items || [])));
   }
   if (!digest) {
     return pageFrame("Resumo do dia", null, message("resumo", "Seu primeiro resumo", settings.digestEnabled ? `Ele fica pronto todo dia às ${settings.digestTime}. Se o navegador estiver fechado, sai quando você abrir.` : "O resumo automático está desligado em Ajustes, mas você pode criar um agora.", button("Criar agora", make(false), { kind: "primario", id: "criar-resumo" })));
@@ -78,7 +78,7 @@ export function digestPage() {
   top,
   isToday && el("div.acoes", {}, button("Refazer agora", make(true), { iconName: "atualizar" })),
   !hasToday && el("div.acoes", {}, button("Criar o resumo de hoje", make(false), { kind: "primario", id: "criar-resumo" })),
-  digest.text && renderMarkdown(el("div.prosa"), digest.text),
+  digest.text && renderMarkdown(el("div.prosa"), digest.text, digest.items),
   digest.text && el("p.ajuda", {}, "Escrito por IA. Pode conter erros: confira nas fontes."),
   el("section.secao", {}, el("h2", {}, digest.text ? "Notícias usadas" : `Os destaques de ${day(digest.date)}`), digestItems(digest)));
 }
@@ -142,7 +142,7 @@ async function askOnce(question) {
   const field = document.getElementById("pergunta");
   if (field) field.value = "";
   app.render(true);
-  try { const context = await contextFor(question); talk.partial = context.partial; talk.answer = await answerQuestion(talk.question, context.items); if (!talk.answer) throw new Error("A IA respondeu vazio. Tente de novo."); } catch (error) { talk.error = error.message || "A IA não respondeu."; }
+  try { const context = await contextFor(question); talk.partial = context.partial; talk.items = context.items; talk.answer = await answerQuestion(talk.question, context.items); if (!talk.answer) throw new Error("A IA respondeu vazio. Tente de novo."); } catch (error) { talk.error = error.message || "A IA não respondeu."; }
   if (state.view === "perguntar") app.render(true);
 }
 
@@ -154,7 +154,7 @@ export function askPage() {
       el("div.acoes", {}, button("Perguntar", () => ask(field.value), { kind: "primario", id: "enviar-pergunta", disabled: waiting }), el("span.ajuda", {}, "A resposta usa só as notícias da sua Central, incluindo as antigas.")),
       !talks.length && el("div.acoes", {}, ...EXAMPLES.map((text) => button(text, () => ask(text))))),
     talks.length > 0 && el("ul.conversa", { "aria-live": "polite" }, ...talks.map((talk) => el("li", {}, el("p.pergunta", {}, talk.question),
-      talk.answer ? renderMarkdown(el("div.prosa"), talk.answer) : talk.error ? el("p.falha", {}, talk.error) : el("p.suave", { "aria-busy": "true" }, "Lendo as notícias…"),
+      talk.answer ? renderMarkdown(el("div.prosa"), talk.answer, talk.items) : talk.error ? el("p.falha", {}, talk.error) : el("p.suave", { "aria-busy": "true" }, "Lendo as notícias…"),
       talk.answer && talk.partial && el("p.ajuda", {}, "As notícias antigas não puderam ser consultadas: a resposta usou só as da lista."),
       talk.answer && el("div.acoes", {}, button("Copiar", () => navigator.clipboard.writeText(talk.answer).then(() => toast("Resposta copiada"), () => toast("O navegador não deixou copiar. Selecione o texto e copie.")), { iconName: "copiar" }))))));
 }

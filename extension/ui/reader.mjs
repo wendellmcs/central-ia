@@ -175,7 +175,7 @@ function savedPanel(item) {
 function analysisPanel(item) {
   const reading = readingOf(item.id);
   if (!reading?.analysis) return null;
-  return el("section.bloco", { id: "analise" }, el("h2", {}, reading.auto ? "Pontos principais" : "Análise da IA"), renderMarkdown(el("div.prosa"), reading.analysis),
+  return el("section.bloco", { id: "analise" }, el("h2", {}, reading.auto ? "Pontos principais" : "Análise da IA"), renderMarkdown(el("div.prosa"), reading.analysis, [item]),
     el("p.ajuda", {}, reading.auto ? "Preparados pela IA do navegador a partir do resumo da fonte. Podem conter erros: confira na fonte." : "Feita por IA a partir do texto coletado. Pode conter erros: confira na fonte."));
 }
 
@@ -237,7 +237,7 @@ export function renderReader(force = false) {
   }
   const seen = shown(item);
   const saved = state.data.saved[item.id];
-  const signature = JSON.stringify([item.id, seen, Boolean(saved), saved?.collection, saved?.note, saved?.quotes?.map((quote) => quote.text), speaks(item.id), isRead(item.id), readingOf(item.id)?.at, item.sources?.length, caseOf(item.id).map((other) => shown(other).title), state.data.taste.signals[item.id]?.way]);
+  const signature = JSON.stringify([item.id, seen, Boolean(saved), saved?.collection, saved?.note, saved?.quotes?.map((quote) => quote.text), speaks(item.id), isRead(item.id), readingOf(item.id)?.at, item.sources?.length, caseOf(item.id).map((other) => shown(other).title), state.data.taste.signals[item.id]?.way || 0, state.reading]);
   if (!force && signature === drawn) return;
   const sameItem = box().dataset.id === item.id;
   // Quem está escrevendo uma anotação não pode perder o texto porque chegou notícia.
@@ -247,6 +247,9 @@ export function renderReader(force = false) {
     postponed = true;
     return;
   }
+  // Refazer a barra fecharia o menu na cara de quem está escolhendo.
+  const menu = sameItem && box().querySelector("#mais-menu:popover-open");
+  if (menu) { menu.ontoggle = ({ newState }) => { if (newState === "closed") renderReader(true); }; return; }
   drawn = signature;
   const { scrollTop } = box();
   const focused = box().contains(document.activeElement) ? document.activeElement : null;

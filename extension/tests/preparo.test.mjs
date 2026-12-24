@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getReadings, listReadingItems, normalizeSettings, saveReading } from "../storage.mjs";
-import { toPrepare } from "../ui/ai.mjs";
+import { analyze, preparePoints, quietTime, toPrepare } from "../ui/ai.mjs";
 
 const texto = "Resumo comprido o bastante para a IA ter o que ler, com mais de oitenta letras no total, sem dúvida.";
 const noticia = (id, extra = {}) => ({ id, title: `Notícia ${id}`, summary: texto, lang: "en", ...extra });
@@ -45,4 +45,32 @@ test("o nível do preparo começa em tudo e recusa valor desconhecido", () => {
   assert.equal(normalizeSettings({}).prepare, "tudo");
   assert.equal(normalizeSettings({ prepare: "destaques" }).prepare, "destaques");
   assert.equal(normalizeSettings({ prepare: "sempre" }).prepare, "tudo");
+});
+
+test("o prazo do preparo automático não derruba a análise que a pessoa pediu, e o preparo espera a vez dela", async (t) => {
+  memoria();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { state } = await import("../ui/state.mjs");
+  state.data = { settings: { browserAi: true } };
+  const abertas = [], gravadas = [];
+  const respira = async () => { for (let n = 0; n < 30; n += 1) await null; };
+  globalThis.chrome = { runtime: { sendMessage: async (message) => { gravadas.push(message.entry); return {}; } } };
+  globalThis.Translator = { create: async () => ({ translate: async (text) => text, destroy() {} }) };
+  globalThis.Summarizer = { create: async () => { const sessao = {}; abertas.push(sessao); return { summarize: () => new Promise((resolve, reject) => Object.assign(sessao, { resolve, reject })), destroy: () => sessao.reject?.(new Error("fechada")) }; } };
+  const automatica = preparePoints(noticia("fila")).then(() => "pronta", () => "parada");
+  await respira();
+  t.mock.timers.tick(170_000);
+  const pedida = analyze(noticia("pedida"));
+  await respira();
+  let livre = false;
+  quietTime().then(() => { livre = true; });
+  t.mock.timers.tick(11_000);
+  assert.equal(await automatica, "parada");
+  await respira();
+  assert.equal(livre, false, "ninguém começa outra enquanto a pessoa espera");
+  abertas.at(-1).resolve("- ponto");
+  await pedida;
+  await respira();
+  assert.equal(livre, true);
+  assert.deepEqual(gravadas.map(({ id, auto }) => [id, auto]), [["pedida", undefined]]);
 });

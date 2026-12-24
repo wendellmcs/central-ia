@@ -1,5 +1,5 @@
-import { SOURCE_IDS, collectNews, askAi, failureText, fetchText, canonicalUrl, rankItems, isMuted, createTranslationPrompt, createReadingPrompt, hasSubstance, createDailyPrompt, parseReadings, pickHighlights, discoverFeedLink, extractYoutubeChannelFeed, youtubeChannelIdFromUrl, matchWatchTerms, isLocalEndpoint, safeHttpUrl, storyId } from './sources.mjs';
-import { getSettings, updateSettings, getSnapshot, saveSnapshot, recordUsage, getDailyTokens, getUsage, getTranslations, saveTranslations, translationOf, getReadings, saveReading, getSeenIds, markSeen, diffNewIds, getSaved, toggleSaved, updateSaved, saveItem, addQuote, removeQuote, getReadIds, markRead, toggleRead, getWeekLog, recordWeekEntries, getDigests, saveDigest, getQueue, saveQueue, getHealth, recordHealth, getVisit, saveVisit, restoreBackup, localDateKey, clearLocalData, normalizeCustomFeeds, getTaste, recordSignal, forgetTaste } from './storage.mjs';
+import { SOURCE_IDS, collectNews, askAi, failureText, fetchText, canonicalUrl, pageAddress, pageRoute, rankItems, isMuted, createTranslationPrompt, createReadingPrompt, hasSubstance, createDailyPrompt, parseReadings, pickHighlights, discoverFeedLink, extractYoutubeChannelFeed, youtubeChannelIdFromUrl, matchWatchTerms, isLocalEndpoint, safeHttpUrl, storyId } from './sources.mjs';
+import { getSettings, updateSettings, getSnapshot, saveSnapshot, recordUsage, getDailyTokens, getUsage, getTranslations, saveTranslations, translationOf, getReadings, saveReading, getSeenIds, markSeen, diffNewIds, getSaved, toggleSaved, updateSaved, saveItem, addQuote, removeQuote, getReadIds, markRead, toggleRead, getWeekLog, recordWeekEntries, getDigests, saveDigest, getQueue, saveQueue, getHealth, recordHealth, getVisit, saveVisit, restoreBackup, localDateKey, clearLocalData, normalizeCustomFeeds, normalizeWatchTerms, getTaste, recordSignal, forgetTaste } from './storage.mjs';
 import { archiveNews, clearArchive, pruneArchive } from './arquivo.mjs';
 
 const extensionApi = globalThis.chrome || globalThis.browser;
@@ -303,6 +303,8 @@ const handlers = {
     if (!['watchTerms', 'mutedTerms', 'followTerms'].includes(list)) return { error: 'Lista desconhecida.' };
     const same = (entry) => entry.toLocaleLowerCase('pt-BR') === String(term).trim().toLocaleLowerCase('pt-BR');
     const settings = await updateSettings((current) => ({ ...current, [list]: remove ? current[list].filter((entry) => !same(entry)) : [...current[list], term] }), SOURCE_IDS);
+    const [wanted] = normalizeWatchTerms([term]);
+    if (!remove && wanted && !settings[list].some((entry) => entry.toLocaleLowerCase() === wanted.toLocaleLowerCase())) return { error: `Você já tem ${settings[list].length} palavras aqui, que é o limite. Remova alguma para incluir esta.` };
     await updateBadge().catch(() => {});
     return { [list]: settings[list] };
   },
@@ -310,12 +312,12 @@ const handlers = {
   IMPORT_FEEDS: ({ feeds }) => changeFeeds((current) => [...current, ...(Array.isArray(feeds) ? feeds : [])]),
   REMOVE_CUSTOM_FEED: ({ id }) => changeFeeds((current) => current.filter((feed) => feed.id !== id)),
   TOGGLE_CUSTOM_FEED: ({ id, enabled }) => changeFeeds((current) => current.map((feed) => (feed.id === id ? { ...feed, enabled: enabled !== false } : feed))),
-  TASTE: async ({ id, signal }) => ({ taste: await recordSignal(id, signal) }),
+  TASTE: async ({ id, signal, undo }) => ({ taste: await recordSignal(id, signal, { undo: Boolean(undo) }) }),
   FORGET_TASTE: async () => ({ taste: await forgetTaste() }),
   TOGGLE_SAVED: ({ item }) => toggleSaved(item),
   UPDATE_SAVED: ({ id, collection, note, quotes }) => updateSaved(id, { collection, note, quotes }),
   ADD_QUOTE: ({ item, quote }) => addQuote(item, quote),
-  REMOVE_QUOTE: ({ id, text }) => removeQuote(id, text),
+  REMOVE_QUOTE: ({ id, quote }) => removeQuote(id, quote),
   TOGGLE_READ: ({ id }) => toggleRead(id),
   MARK_READ: async ({ ids, id }) => ({ readIds: await markRead(Array.isArray(ids) ? ids : [id].filter(Boolean)) }),
   SAVE_TRANSLATIONS: async ({ entries }) => ({ saved: await saveTranslations(entries) }),
@@ -329,7 +331,7 @@ const handlers = {
     activeRefresh = null;
     activeQueue = null;
     // Primeiro o que pode falhar: dizer "apagado" com notícia guardada seria mentira.
-    try { await clearArchive(); } catch { throw new Error('O navegador não deixou apagar as notícias antigas, e nada foi apagado. Feche e abra o navegador e tente de novo.'); }
+    try { await clearArchive(); } catch { throw new Error('O navegador não conseguiu apagar as notícias antigas, e por isso o resto continua aqui. Feche e abra o navegador e tente de novo.'); }
     await clearLocalData();
     await Promise.allSettled([scheduleAlarms(), updateBadge()]);
     return { cleared: true };
@@ -390,12 +392,12 @@ function titleFromUrl({ pathname, hostname }) {
 async function keepPage(address, title) {
   const url = safeHttpUrl(address);
   if (!url || url.username || url.password || url.href.length > 2000) return { error: 'Este endereço não pode ser guardado. Só valem páginas da web, sem senha no endereço.' };
-  const wanted = canonicalUrl(url.href);
+  const wanted = pageAddress(url.href), route = pageRoute(url.href);
   const { items } = await getSnapshot();
-  const listed = items.find((item) => [item, ...(item.sources || [])].some((source) => canonicalUrl(source.url) === wanted));
+  const listed = items.find((item) => [item, ...(item.sources || [])].some((source) => pageAddress(source.url) === wanted));
   const name = String(title || '').replace(/\s+/g, ' ').trim() || titleFromUrl(url);
   const guess = await extensionApi.i18n?.detectLanguage?.(name).catch(() => null);
-  return saveItem(listed || { id: storyId(name, url.href), title: name, url: url.href, source: url.hostname.replace(/^www\./, ''), kind: 'page', lang: guess?.languages?.[0]?.language === 'pt' ? 'pt' : '' });
+  return saveItem(listed || { id: storyId(route ? `${name} ${route}` : name, url.href), title: name, url: url.href, source: url.hostname.replace(/^www\./, ''), kind: 'page', lang: guess?.languages?.[0]?.language === 'pt' ? 'pt' : '' });
 }
 
 extensionApi?.contextMenus?.onClicked?.addListener(async (info, tab) => {

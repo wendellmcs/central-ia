@@ -1,6 +1,6 @@
 // Pontos principais prontos antes do clique: uma notícia por vez, só com a IA grátis e com a Central aberta.
 // Nunca usa a chave da pessoa e nunca abre o site da notícia.
-import { freeReady, interrupt, preparePoints, toPrepare, translateFeed } from "./ai.mjs";
+import { freeReady, interrupt, preparePoints, quietTime, toPrepare, translateFeed } from "./ai.mjs";
 import { highlightIds } from "./capa.mjs";
 import { button, el } from "./dom.mjs";
 import { feedItems, state } from "./state.mjs";
@@ -43,16 +43,16 @@ async function run() {
   let failures = 0;
   done = 0;
   while (failures < GIVE_UP) {
+    const low = await lowBattery();
+    await quietTime();
     const left = pending();
     if (!left.length) return;
-    const low = await lowBattery();
     if (paused || low) {
       const changed = new Promise((resolve) => { wake = resolve; });
       show(paused ? "Preparo pausado:" : "Bateria baixa, preparo em espera:", left.length);
       await changed;
       continue;
     }
-    // A bateria pode ter levado um instante para responder: a situação vale a de agora.
     show("Preparando os pontos principais:", left.length);
     const [item] = left;
     tried.add(item.id);

@@ -701,7 +701,7 @@ test("marcar um trecho salva a notícia; repetir não duplica; tirar a marca man
   const again = await nav.send({ type: "ADD_QUOTE", item, quote });
   assert.deepEqual([again.saved, again.entry.quotes.length], [false, 1]);
   await updateSaved(item.id, { note: "nota" });
-  await nav.send({ type: "REMOVE_QUOTE", id: item.id, text: "um trecho" });
+  await nav.send({ type: "REMOVE_QUOTE", id: item.id, quote: first.entry.quotes[0] });
   const entry = (await getSaved())[item.id];
   assert.deepEqual([entry.note, entry.quotes], ["nota", []]);
   nav.close();
@@ -724,7 +724,7 @@ test("salvo da 1.0, sem trechos, aceita marca; e a cópia da 1.0 não apaga os t
   const old = { item, savedAt: hoursAgo(5), collection: "Trabalho", note: "antiga" };
   const nav = await browser({ stored: { [STORAGE_KEYS.saved]: { [item.id]: old } } });
   assert.equal((await addQuote(item, { text: "daqui", block: 0, start: 0 })).error, undefined);
-  await removeQuote(item.id, "não existe");
+  await removeQuote(item.id, { text: "não existe" });
   await restoreBackup({ format: "central-ia-copia", version: 1, settings: {}, saved: { [item.id]: old } });
   let entry = (await getSaved())[item.id];
   assert.deepEqual([entry.collection, entry.note, entry.quotes.map(({ text }) => text)], ["Trabalho", "antiga", ["daqui"]]);
@@ -763,6 +763,13 @@ test("botão direito: repetir não tira dos salvos, e notícia da lista entra in
   nav.close();
 });
 
+test("botão direito: página que só muda depois do # é outra página", async () => {
+  const nav = await browser();
+  for (const part of ["#/a", "#/b", "#/b"]) await nav.events.menu({ menuItemId: "guardar-pagina", pageUrl: `https://site.dev/docs${part}` }, { id: 1, title: "Documentação de modelos", url: `https://site.dev/docs${part}` });
+  assert.deepEqual(Object.values(await getSaved()).map(({ item }) => item.url).sort(), ["https://site.dev/docs#/a", "https://site.dev/docs#/b"]);
+  nav.close();
+});
+
 test("botão direito: endereço com senha, comprido demais ou de fora da web é recusado e avisado", async () => {
   const nav = await browser();
   for (const linkUrl of ["https://ana:segredo@site.dev/", "javascript:alert(1)", `https://site.dev/${"a".repeat(2100)}`]) await nav.events.menu({ menuItemId: "guardar-link", linkUrl }, {});
@@ -789,4 +796,52 @@ test("velocidade e voz: só valores conhecidos", () => {
   assert.equal(normalizeSettings({ voiceRate: "1.5" }).voiceRate, 1.5);
   assert.equal(normalizeSettings({ voiceRate: 9 }).voiceRate, 1);
   assert.equal(normalizeSettings({ voiceName: "x".repeat(500) }).voiceName.length, 200);
+});
+
+test("o mesmo texto marcado em dois lugares são duas marcas, e tirar uma mantém a outra", async () => {
+  const nav = await browser();
+  const item = story("Notícia com palavra repetida");
+  const first = { text: "OpenAI", block: 0, start: 3 }, second = { text: "OpenAI", block: 4, start: 9 };
+  await addQuote(item, first);
+  assert.equal((await addQuote(item, second)).entry.quotes.length, 2);
+  assert.equal((await addQuote(item, second)).repeated, true, "repetir avisa em vez de fingir que marcou");
+  await nav.send({ type: "REMOVE_QUOTE", id: item.id, quote: second });
+  assert.deepEqual((await getSaved())[item.id].quotes.map(({ block }) => block), [0]);
+  nav.close();
+});
+
+test("trecho em vários parágrafos guarda o lugar de cada pedaço; lugar que não bate com o texto é descartado", async () => {
+  const nav = await browser();
+  const item = story("Notícia com código");
+  const text = "fim\na = 1\nb = 2\ncomeço", parts = [{ block: 0, start: 4, length: 3 }, { block: 1, start: 0, length: 11 }, { block: 2, start: 0, length: 6 }];
+  assert.deepEqual((await addQuote(item, { text, block: 0, start: 4, parts })).entry.quotes[0].parts, parts);
+  assert.equal((await addQuote(item, { text, block: 9, start: 4, parts: parts.slice(1) })).entry.quotes[1].parts, undefined);
+  nav.close();
+});
+
+test("restaurar diz quantos trechos não couberam", async () => {
+  const nav = await browser();
+  const item = story("Notícia muito marcada");
+  const many = (name, count) => Array.from({ length: count }, (_, n) => ({ text: `${name} ${n}`, block: n, start: 0 }));
+  for (const quote of many("daqui", 30)) await addQuote(item, quote);
+  const answer = await restoreBackup({ format: "central-ia-copia", settings: {}, saved: { a: { item, quotes: [...many("daqui", 5), ...many("cópia", 30)] } } });
+  assert.deepEqual(answer, { saved: 1, left: 0, quotesLeft: 20 });
+  nav.close();
+});
+
+test("seguir além do limite avisa, em vez de dizer que deu certo; repetir um que já existe não é erro", async () => {
+  const nav = await browser();
+  for (let n = 0; n < 24; n += 1) assert.equal((await nav.send({ type: "CHANGE_TERM", list: "followTerms", term: `assunto ${n}` })).error, undefined);
+  assert.match((await nav.send({ type: "CHANGE_TERM", list: "followTerms", term: "mais um" })).error, /24/);
+  assert.equal((await nav.send({ type: "CHANGE_TERM", list: "followTerms", term: " Assunto  3 " })).error, undefined);
+  nav.close();
+});
+
+test("produtos e versões diferentes da mesma empresa são casos diferentes", () => {
+  const pair = (first, second) => casesOf(told(first, "a"), told(second, "b")).length;
+  assert.equal(pair("OpenAI aposenta GPT-4o no ChatGPT", "OpenAI aposenta GPT-5 no ChatGPT"), 0);
+  assert.equal(pair("Anthropic lança Claude Opus 5", "Anthropic lança Claude Sonnet 5"), 0);
+  assert.equal(pair("OpenAI lança Codex", "OpenAI lança Sora"), 0);
+  assert.equal(pair("Google anuncia Gemini 3 Pro", "Google anuncia Gemini 3 Flash"), 0);
+  assert.equal(pair("OpenAI aposenta GPT-4o no ChatGPT", "GPT-4o: OpenAI aposenta modelo no ChatGPT"), 1);
 });

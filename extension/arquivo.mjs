@@ -76,6 +76,7 @@ export async function clearArchive() {
   try { await withStore("readwrite", (store) => settle(store.clear())); }
   catch {
     const removal = indexedDB.deleteDatabase("central-ia");
-    await new Promise((resolve, reject) => { removal.onsuccess = resolve; removal.onerror = removal.onblocked = reject; });
+    // Outra janela com o banco aberto só atrasa: a exclusão acontece quando ela o fecha.
+    await new Promise((resolve, reject) => { removal.onsuccess = resolve; removal.onerror = reject; setTimeout(reject, 5000, new DOMException("Banco ocupado", "TimeoutError")); });
   }
 }

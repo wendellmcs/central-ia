@@ -537,7 +537,7 @@ async function provar(nome) {
       assert.ok(await p.avaliar("return Boolean(document.querySelector('.progresso'))"));
     });
     // Voz de mentira: o teste escolhe quando cada frase termina e nada sai pelo alto-falante.
-    const calar = (pagina) => pagina.avaliar(`window.falas = [];
+    const calar = (pagina) => pagina.avaliar(`window.falas = []; window.vozDeVerdade ||= speechSynthesis;
       window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
       Object.defineProperty(window, "speechSynthesis", { configurable: true, value: { speaking: false, getVoices: () => [{ name: "Voz Teste", lang: "pt-BR", localService: true }, { name: "Voz da Internet", lang: "pt-BR", localService: false }], speak(fala) { this.speaking = true; window.falas.push(fala); }, cancel() { this.speaking = false; } } });`);
     const falas = () => p.avaliar("return window.falas.map((fala) => fala.text)");
@@ -600,6 +600,19 @@ async function provar(nome) {
       await p.clicar("#ouvir-exemplo");
       assert.equal(await p.avaliar("return window.falas.at(-1).voice.name"), "Voz da Internet");
       await p.clicar("#tocador-fechar");
+      // O navegador entrega a lista de vozes depois de a página abrir.
+      await p.avaliar(`const { getVoices } = speechSynthesis; speechSynthesis.getVoices = () => [...getVoices(), { name: "Voz Atrasada", lang: "pt-BR", localService: true }]; vozDeVerdade.dispatchEvent(new Event("voiceschanged"))`);
+      await ate(async () => (await texto("#aj-voiceName")).includes("Voz Atrasada"), "voz que chegou depois");
+    });
+    await caso("velocidade da voz que não grava avisa e volta ao que estava", async () => {
+      await p.clicar("#ouvir-exemplo");
+      const antes = await p.avaliar(`const { sendMessage } = chrome.runtime; window.devolver = () => { chrome.runtime.sendMessage = sendMessage; }; chrome.runtime.sendMessage = async () => ({ error: "Falha simulada" }); return document.querySelector("#tocador-velocidade").value`);
+      try {
+        await p.avaliar(`const s = document.querySelector("#tocador-velocidade"); s.value = "2"; s.dispatchEvent(new Event("change", { bubbles: true }))`);
+        await aparece("#aviso", "Falha simulada");
+        assert.deepEqual(await p.avaliar(`return [document.querySelector("#tocador-velocidade").value, String(window.falas.at(-1).rate)]`), [antes, antes]);
+      } finally { await p.avaliar("window.devolver()"); }
+      await p.clicar("#tocador-fechar");
     });
     const selecionar = (de, ate_) => p.avaliar(`const n = [...document.querySelectorAll("#texto-completo [data-bloco]")], r = document.createRange(); const lugar = (no, letras) => { const passeio = document.createTreeWalker(no, NodeFilter.SHOW_TEXT); let t; while ((t = passeio.nextNode()) && letras > t.length) letras -= t.length; return [t, letras]; }; r.setStart(...lugar(n[${de[0]}], ${de[1]})); r.setEnd(...lugar(n[${ate_[0]}], ${ate_[1]})); getSelection().removeAllRanges(); getSelection().addRange(r); n[${de[0]}].scrollIntoView({ block: "center" })`);
     const marcados = () => p.avaliar(`return [...document.querySelectorAll("#texto-completo mark")].map((n) => n.textContent)`);
@@ -634,6 +647,95 @@ async function provar(nome) {
       await ir("salvos");
       await aparece(`.linha[data-id="${id}"]`, "1 trecho marcado");
     });
+    await caso("marcar com o dedo e por cima de código: o botão não some no toque, e cada pedaço leva o seu lugar", async () => {
+      const lido = await p.avaliar(`const { quoteFrom, rangesFor } = await import(chrome.runtime.getURL("ui/marcas.mjs"));
+        const caixa = document.createElement("div"), textos = ["Veja o exemplo:", "a = 1\\nb = 2", "Depois do código."]; textos.forEach((t, n) => { const peca = document.createElement(n === 1 ? "pre" : "p"); peca.dataset.bloco = n; peca.textContent = t; caixa.append(peca); }); document.body.append(caixa);
+        const r = document.createRange(); r.setStart(caixa.children[0].firstChild, 7); r.setEnd(caixa.children[2].firstChild, 6); getSelection().removeAllRanges(); getSelection().addRange(r);
+        const trecho = quoteFrom(getSelection(), caixa); caixa.remove();
+        const botao = document.querySelector("#marcar"); await new Promise((ok) => setTimeout(ok, 250)); botao.hidden = false; botao.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch" })); const visivel = !botao.hidden; botao.hidden = true;
+        return { marcas: rangesFor(textos.map((text) => ({ text })), [trecho]), visivel }`);
+      assert.deepEqual(lido, { marcas: [[[7, 15]], [[0, 11]], [[0, 6]]], visivel: true });
+    });
+    const mexer = (codigo) => p.avaliar(`const { "aiNews.snapshot": s } = await chrome.storage.local.get("aiNews.snapshot"); ${codigo}; await chrome.storage.local.set({ "aiNews.snapshot": s }); await new Promise((r) => setTimeout(r, 200))`);
+    let cena = null;
+    await caso("notícia aberta da capa que sai da coleta continua na tela, e J segue para uma que existe", async () => {
+      await ir("capa");
+      const antes = await guardado("snapshot");
+      // Cena própria: os casos anteriores podem ter deixado poucas notícias.
+      await mexer(`s.items = ["Hospital usa robô na triagem", "Escola adota tutor virtual", "Prefeitura testa câmera no trânsito", "Museu abre galeria sobre computação", "Banco revisa crédito rural", "Porto treina navegação autônoma", "Orquestra ensaia partitura gerada", "Fazenda mapeia lavoura por satélite", "Cartório digitaliza certidões antigas", "Padaria prevê demanda semanal", "Tribunal resume processos longos", "Montadora inspeciona peças soldadas", "Biblioteca cataloga manuscritos raros", "Aeroporto organiza bagagens perdidas"].map((title, n) => ({ ...s.items[0], id: "cena-" + n, title, summary: "", image: "", lang: "pt", kind: "press", url: "https://exemplo.dev/cena-" + n, publishedAt: new Date(Date.now() - n * 36e5).toISOString() })).concat(s.items)`);
+      // Só as da cena: as outras podem estar nos salvos ou no resumo, de onde ainda abririam.
+      const [primeira, segunda] = (await capa()).filter((id) => id.startsWith("cena-"));
+      await p.avaliar(`document.querySelector("#capa-${primeira}").click()`);
+      const titulo = await ate(() => texto("#leitura h1"), "leitura");
+      await mexer(`s.items = s.items.filter((i) => !${JSON.stringify([primeira, segunda])}.includes(i.id))`);
+      assert.equal(await texto("#leitura h1"), titulo);
+      await p.tecla("j");
+      await ate(async () => ![primeira, segunda].includes(await p.avaliar(`return document.querySelector("#leitura").dataset.id`)), "próxima que existe");
+      assert.ok(await texto("#leitura h1"));
+      cena = antes;
+      await p.tecla("Escape");
+    });
+    await caso("menu “Mais”: Esc fecha só o menu, e tradução que chega não o fecha", async () => {
+      await ir("capa");
+      await p.avaliar(`document.querySelector("#pagina [data-id] .abrir").click()`);
+      const aberto = () => p.avaliar(`return Boolean(document.querySelector("#mais-menu:popover-open"))`);
+      const id = await ate(() => p.avaliar(`return document.querySelector("#leitura").dataset.id`), "leitura");
+      await p.clicar("#mais");
+      await ate(aberto, "menu aberto");
+      await p.avaliar(`await chrome.runtime.sendMessage({ type: "TASTE", id: ${JSON.stringify(id)}, signal: { way: 1, sourceId: "x", words: [] } }); await new Promise((r) => setTimeout(r, 200))`);
+      assert.ok(await aberto(), "o menu continua");
+      await p.tecla("Escape");
+      await ate(async () => !await aberto(), "menu fechado");
+      assert.ok(await p.avaliar(`return document.querySelector("#leitura").checkVisibility()`), "a leitura continua");
+      await ate(() => p.avaliar(`return document.querySelector("#mais-disto").getAttribute("aria-pressed") === "true"`), "o que chegou aparece depois");
+      assert.equal(await p.avaliar("return document.activeElement.id"), "mais");
+      await p.avaliar(`await chrome.runtime.sendMessage({ type: "TASTE", id: ${JSON.stringify(id)}, signal: null }); await new Promise((r) => setTimeout(r, 200))`);
+      // A mesma notícia, agora pela lista: o botão diz para onde volta.
+      await ir("hoje");
+      await p.avaliar(`(await import(chrome.runtime.getURL("ui/state.mjs"))).app.select(${JSON.stringify(id)}, { open: true })`);
+      assert.equal(await p.avaliar(`return document.querySelector("#voltar").getAttribute("aria-label")`), "Voltar para a lista");
+    });
+    await caso("capa: notícia que chega não tira o foco nem o texto selecionado", async () => {
+      await ir("capa");
+      const rotulo = await p.avaliar(`const n = document.querySelector("#pagina .ver-todas"); n.focus(); return n.getAttribute("aria-label")`);
+      await mexer("s.generatedAt = new Date().toISOString()");
+      assert.equal(await p.avaliar(`return document.activeElement.getAttribute("aria-label")`), rotulo);
+      const selecao = () => p.avaliar("return getSelection().toString()");
+      await p.avaliar(`const h = document.querySelector("#pagina h1"); getSelection().selectAllChildren(h); window.titulo = h`);
+      const marcado = await selecao();
+      assert.ok(marcado);
+      await mexer("s.generatedAt = new Date().toISOString()");
+      assert.equal(await selecao(), marcado);
+      await p.avaliar("getSelection().removeAllRanges()");
+      await ate(() => p.avaliar("return !window.titulo.isConnected"), "o que esperava aparece quando a seleção acaba");
+    });
+    await caso("lista: o foco volta ao mesmo botão da linha, e o botão direito não congela a tela", async () => {
+      await ir("hoje");
+      const id = await p.avaliar("return document.querySelectorAll('.linha')[2].dataset.id");
+      const botao = `.linha[data-id="${id}"] [aria-label="Mais ações"]`;
+      await p.avaliar(`document.querySelector('${botao}').focus()`);
+      await p.avaliar(`await chrome.runtime.sendMessage({ type: "TOGGLE_READ", id: ${JSON.stringify(id)} }); await new Promise((r) => setTimeout(r, 200))`);
+      assert.ok(await p.avaliar(`return document.activeElement === document.querySelector('${botao}')`), "linha refeita");
+      await p.avaliar(`await chrome.runtime.sendMessage({ type: "TOGGLE_READ", id: ${JSON.stringify(id)} })`);
+      const antes = await ativa();
+      // No Mac, o menu do navegador engole o soltar do botão.
+      await p.avaliar(`document.querySelector(".linha").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 2 }))`);
+      await p.tecla("j");
+      await ate(async () => (await ativa()) !== antes, "J muda a tela");
+    });
+    await caso("silenciar uma palavra tira também das mais antigas", async () => {
+      await arquivo(`await banco.archiveNews([{ id: "muda-1", title: "Balão tripulado por robôs", url: "https://exemplo.dev/balao", source: "Blog", sourceId: "blog", kind: "press", lang: "pt", publishedAt: new Date(Date.now() - 9 * 864e5).toISOString() }])`);
+      await ir("hoje");
+      await p.digitar("#busca", "tripulado");
+      await aparece(".mais-antigas", "Balão tripulado");
+      const mudar = (remove) => p.avaliar(`await chrome.runtime.sendMessage({ type: "CHANGE_TERM", list: "mutedTerms", term: "balão", remove: ${remove} })`);
+      await mudar(false);
+      await some("#lista-corpo", "Balão tripulado");
+      await mudar(true);
+      await aparece(".mais-antigas", "Balão tripulado");
+      await p.digitar("#busca", " ");
+    });
+    if (cena) await p.avaliar(`await chrome.storage.local.set({ "aiNews.snapshot": ${JSON.stringify(cena)} })`);
     await caso("guardar pelo botão direito: título e endereço nos salvos, sem visitar o site nem pedir permissão nova", async () => {
       const fundo = await navegador.segundoPlano();
       const visitas = () => servidor.pedidos.filter((pedido) => pedido.url.includes("guia-de-modelos")).length;
@@ -700,6 +802,14 @@ async function provar(nome) {
       await ate(async () => (await guardado("taste")).signals[alvo]?.way === 1, "trocou");
       await p.clicar("#aviso button");
       await ate(async () => (await guardado("taste")).signals[alvo]?.way === -1, "desfeito");
+      // Antes só aberta: desfazer volta a "só aberta", sem deixar o voto.
+      await p.avaliar(`await chrome.runtime.sendMessage({ type: "TASTE", id: ${JSON.stringify(alvo)}, signal: null }); await chrome.runtime.sendMessage({ type: "TASTE", id: ${JSON.stringify(alvo)}, signal: { way: 0, sourceId: "x", words: [] } }); await new Promise((r) => setTimeout(r, 200))`);
+      await p.clicar("#mais-disto");
+      await ate(async () => (await guardado("taste")).signals[alvo]?.way === 1, "voto");
+      await p.clicar("#aviso button");
+      await ate(async () => (await guardado("taste")).signals[alvo]?.way === 0, "voto desfeito");
+      await p.clicar("#menos-disto");
+      await ate(async () => (await guardado("taste")).signals[alvo]?.way === -1, "de volta");
       // Votar com a ordem “Para você” na tela não tira a linha de baixo do mouse; escolher a ordem de novo, sim.
       const ids = () => p.avaliar("return [...document.querySelectorAll('.linha')].map((n) => n.dataset.id)");
       const parada = await ordenar("voce"), primeira = parada[0];
@@ -784,13 +894,19 @@ async function provar(nome) {
       await p.avaliar("return chrome.runtime.sendMessage({ type: 'REFRESH_NOW' })");
       assert.notEqual((await guardado("snapshot")).generatedAt, antes, "a coleta não pode parar");
       const recusa = await p.avaliar("return chrome.runtime.sendMessage({ type: 'CLEAR_LOCAL_DATA' })");
-      assert.match(JSON.stringify(recusa), /nada foi apagado/);
-      assert.ok(await guardado("snapshot"), "disse que nada foi apagado");
+      assert.match(JSON.stringify(recusa), /notícias antigas/);
+      assert.ok(await guardado("snapshot"), "salvos e ajustes continuam, como o aviso diz");
       await quebrar([]);
       // Só abrir falha: jogar o banco inteiro fora ainda resolve. Direto no módulo, para não apagar o resto.
       assert.deepEqual(await arquivo(`const abrir = IDBFactory.prototype.open; IDBFactory.prototype.open = () => { throw new DOMException("quebrado", "UnknownError") };
         try { await banco.clearArchive(); } finally { IDBFactory.prototype.open = abrir; } return (await indexedDB.databases()).map((b) => b.name)`), []);
       await arquivo(`await banco.archiveNews([{ id: "limite", title: "Guardada há dez dias", url: "https://exemplo.dev/d", publishedAt: new Date(Date.now() - 10 * 864e5).toISOString() }])`);
+    });
+    await caso("texto da IA só vira link se o endereço for de uma notícia que ela leu", async () => {
+      const links = await p.avaliar(`const { renderMarkdown } = await import(chrome.runtime.getURL("markdown.mjs")); const texto = "[Boa](https://exemplo.dev/a/?utm_source=x) [Outra fonte](https://outra.dev/b) [OpenAI](https://site-falso.dev/entrar)";
+        const ler = (...notas) => { const caixa = renderMarkdown(document.createElement("div"), texto, ...notas); return [caixa.textContent, [...caixa.querySelectorAll("a")].map((a) => a.textContent)]; };
+        return [ler([{ url: "https://exemplo.dev/a", sources: [{ url: "https://outra.dev/b" }] }]), ler()]`);
+      assert.deepEqual(links, [["Boa Outra fonte OpenAI", ["Boa", "Outra fonte"]], ["Boa Outra fonte OpenAI", []]]);
     });
     await caso("ajustes: o que chega depois não tira o botão de baixo do clique", async () => {
       await ir("capa");

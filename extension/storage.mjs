@@ -1,4 +1,4 @@
-import { canonicalUrl, youtubeChannelIdFromUrl } from './sources.mjs';
+import { pageAddress, youtubeChannelIdFromUrl } from './sources.mjs';
 
 export const STORAGE_KEYS = Object.freeze({
   settings: "aiNews.settings",
@@ -445,14 +445,25 @@ function compactItem(value) {
 }
 
 const place = (value) => Math.max(0, Math.trunc(Number(value)) || 0);
-function normalizeQuotes(input) {
+// O mesmo texto em dois lugares são duas marcas.
+const quoteKey = ({ text, block, start }) => JSON.stringify([text, place(block), place(start)]);
+// De onde saiu cada pedaço de um trecho em vários parágrafos: só vale se os tamanhos baterem com o texto.
+function normalizeParts(input, text) {
+  if (!Array.isArray(input) || input.length < 2) return null;
+  const parts = input.map((part) => ({ block: place(part?.block), start: place(part?.start), length: place(part?.length) }));
+  return parts.every((part) => part.length) && parts.reduce((sum, part) => sum + part.length + 1, -1) === text.length ? parts : null;
+}
+function readQuotes(input) {
   const quotes = new Map();
   for (const quote of Array.isArray(input) ? input : []) {
     const text = String(quote?.text || "").trim().slice(0, MAX_QUOTE_LENGTH);
-    if (text && !quotes.has(text)) quotes.set(text, { text, block: place(quote.block), start: place(quote.start), at: Date.parse(quote.at) ? new Date(quote.at).toISOString() : new Date().toISOString() });
+    if (!text || quotes.has(quoteKey({ ...quote, text }))) continue;
+    const parts = normalizeParts(quote.parts, text);
+    quotes.set(quoteKey({ ...quote, text }), { text, block: place(quote.block), start: place(quote.start), ...(parts && { parts }), at: Date.parse(quote.at) ? new Date(quote.at).toISOString() : new Date().toISOString() });
   }
-  return [...quotes.values()].slice(0, MAX_QUOTES);
+  return [...quotes.values()];
 }
+const normalizeQuotes = (input) => readQuotes(input).slice(0, MAX_QUOTES);
 
 function normalizeSavedEntry(value) {
   const entry = value || {};
@@ -505,8 +516,8 @@ export async function saveItem(item = {}) {
   if (!entry) return { error: "Não deu para guardar esta notícia." };
   return serialized(async () => {
     const saved = await readSaved();
-    const address = canonicalUrl(entry.item.url);
-    const known = saved[entry.item.id] || (address && Object.values(saved).find((other) => canonicalUrl(other.item.url) === address));
+    const address = pageAddress(entry.item.url);
+    const known = saved[entry.item.id] || (address && Object.values(saved).find((other) => pageAddress(other.item.url) === address));
     if (known) return { entry: known, saved: false };
     if (noRoom(saved)) return { error: noRoom(saved) };
     saved[entry.item.id] = entry;
@@ -527,6 +538,7 @@ export async function addQuote(item = {}, quote = {}) {
     const known = saved[fresh.item.id];
     if (!known && noRoom(saved)) return { error: noRoom(saved) };
     const quotes = known?.quotes || [];
+    if (quotes.some((other) => quoteKey(other) === quoteKey({ ...quote, text }))) return { entry: known, saved: false, repeated: true };
     if (quotes.length >= MAX_QUOTES) return { error: `Esta notícia já tem ${MAX_QUOTES} trechos marcados. Tire algum para marcar este.` };
     const entry = saved[fresh.item.id] = normalizeSavedEntry({ ...(known || fresh), quotes: [...quotes, { ...quote, text, at: "" }] });
     await writeRaw(STORAGE_KEYS.saved, saved);
@@ -534,11 +546,11 @@ export async function addQuote(item = {}, quote = {}) {
   });
 }
 
-export async function removeQuote(id, text) {
+export async function removeQuote(id, quote = {}) {
   return serialized(async () => {
     const saved = await readSaved();
     if (!saved[id]) return { error: "Esta notícia não está mais nos salvos." };
-    saved[id] = normalizeSavedEntry({ ...saved[id], quotes: (saved[id].quotes || []).filter((quote) => quote.text !== text) });
+    saved[id] = normalizeSavedEntry({ ...saved[id], quotes: (saved[id].quotes || []).filter((other) => quoteKey(other) !== quoteKey(quote)) });
     await writeRaw(STORAGE_KEYS.saved, saved);
     return { entry: saved[id] };
   });
@@ -582,7 +594,7 @@ function normalizeSignal(input) {
 
 function normalizeTaste(input) {
   const signals = Object.entries(input?.signals && typeof input.signals === "object" ? input.signals : {}).map(([id, signal]) => [id.slice(0, 200), normalizeSignal(signal)]).filter(([, signal]) => signal);
-  return { signals: Object.fromEntries(signals), since: Date.parse(input?.since) ? input.since : "" };
+  return { signals: Object.fromEntries(signals), since: Date.parse(input?.since) ? new Date(input.since).toISOString() : "" };
 }
 
 // Cheio, sai primeiro o que só foi aberto, do mais antigo para o mais novo.
@@ -594,13 +606,14 @@ function trimTaste(taste) {
 
 export const getTaste = async () => normalizeTaste(await readRaw(STORAGE_KEYS.taste));
 
-export async function recordSignal(id, signal) {
+// `undo` devolve o sinal que havia antes, mesmo que ele fosse só uma abertura.
+export async function recordSignal(id, signal, { undo = false } = {}) {
   const next = signal && normalizeSignal(signal);
   return serialized(async () => {
     const taste = normalizeTaste(await readRaw(STORAGE_KEYS.taste));
     if (!signal) delete taste.signals[id];
     // Abrir de novo não desfaz o que a pessoa disse.
-    else if (id && next && (next.way || !taste.signals[id]?.way)) taste.signals[id] = next;
+    else if (id && next && (undo || next.way || !taste.signals[id]?.way)) taste.signals[id] = next;
     const saved = trimTaste(taste);
     await writeRaw(STORAGE_KEYS.taste, saved);
     return saved;
@@ -751,14 +764,18 @@ export async function restoreBackup(backup, feedIds = []) {
   const known = Object.fromEntries(Object.entries(backup.settings).filter(([key]) => key in DEFAULT_SETTINGS && key !== "apiKey" && key !== "endpointUrl"));
   await updateSettings((current) => ({ ...current, ...known, onboarded: true }), feedIds);
   const incoming = Object.values(backup.saved && typeof backup.saved === "object" ? backup.saved : {}).map(normalizeSavedEntry).filter(Boolean);
+  let quotesLeft = 0;
   const restored = await serialized(async () => {
     const saved = await readSaved();
     let count = 0;
+    const wanted = new Map(Object.values(backup.saved || {}).map((entry) => [entry?.item?.id, readQuotes(entry?.quotes)]));
     for (const entry of incoming.sort((a, b) => b.savedAt.localeCompare(a.savedAt))) {
       const { id } = entry.item;
       if (!saved[id] && Object.keys(saved).length >= MAX_SAVED) continue;
       // O que a pessoa escreveu neste navegador vale mais que a cópia; a cópia só completa o que falta.
-      saved[id] = saved[id] ? { ...saved[id], collection: saved[id].collection || entry.collection, note: saved[id].note || entry.note, quotes: normalizeQuotes([...(saved[id].quotes || []), ...entry.quotes]) } : entry;
+      const quotes = readQuotes([...(saved[id]?.quotes || []), ...(wanted.get(id) || [])]);
+      quotesLeft += Math.max(0, quotes.length - MAX_QUOTES);
+      saved[id] = saved[id] ? { ...saved[id], collection: saved[id].collection || entry.collection, note: saved[id].note || entry.note, quotes: quotes.slice(0, MAX_QUOTES) } : entry;
       count += 1;
     }
     await writeRaw(STORAGE_KEYS.saved, saved);
@@ -767,13 +784,17 @@ export async function restoreBackup(backup, feedIds = []) {
   if (onlyIds(backup.favorites).length) await addIds(STORAGE_KEYS.favorites, backup.favorites.slice(0, MAX_SAVED), MAX_SAVED);
   await markRead(backup.readIds);
   await serialized(async () => {
-    const current = normalizeTaste(await readRaw(STORAGE_KEYS.taste));
-    await writeRaw(STORAGE_KEYS.taste, trimTaste({ ...current, signals: { ...normalizeTaste(backup.taste).signals, ...current.signals } }));
+    const current = normalizeTaste(await readRaw(STORAGE_KEYS.taste)), copy = normalizeTaste(backup.taste);
+    // Um pedido vale mais que uma simples abertura; entre dois pedidos, vale o deste navegador.
+    const own = Object.entries(current.signals).filter(([id, signal]) => signal.way || !copy.signals[id]?.way);
+    // "Esquecer tudo" vai junto na cópia: sem isso, os salvos antigos ensinariam tudo de novo.
+    const since = [current.since, Date.parse(copy.since) <= Date.now() ? copy.since : ""].sort().at(-1);
+    await writeRaw(STORAGE_KEYS.taste, trimTaste({ since, signals: { ...copy.signals, ...Object.fromEntries(own) } }));
   });
   for (const digest of Array.isArray(backup.digests) ? backup.digests.slice(0, MAX_DIGESTS) : []) {
     if (/^\d{4}-\d{2}-\d{2}$/.test(digest?.date)) await saveDigest(digest);
   }
-  return { saved: restored, left: incoming.length - restored };
+  return { saved: restored, left: incoming.length - restored, ...(quotesLeft && { quotesLeft }) };
 }
 
 export async function clearLocalData() {

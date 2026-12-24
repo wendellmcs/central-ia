@@ -16,7 +16,7 @@ export const state = {
   since: "",
   refreshing: false,
   originals: new Set(),
-  // Antigas que a busca trouxe: continuam abrindo mesmo depois de a busca mudar.
+  // Antigas que a busca trouxe e notícias abertas agora: continuam na tela mesmo depois de saírem da lista.
   archived: new Map(),
 };
 
@@ -115,13 +115,18 @@ export function taste() {
 // Abrir uma notícia já ensina algo; a ordem só muda na próxima visita, senão a lista se embaralharia na leitura.
 let ordering = null;
 export const newOrder = () => { ordering = null; };
-export function byTaste(items, options) {
+// Vale a primeira resposta da visita, mesmo que ela seja "ainda não há gosto".
+function visitTaste() {
   const { snapshot } = state.data;
   if (ordering?.snapshot !== snapshot) ordering = { snapshot, taste: taste() };
-  const original = new Map(items.map((item) => [item.id, item]));
-  return blend(ordering.taste.empty ? items : items.map(inBoth), ordering.taste, options).map((item) => original.get(item.id));
+  return ordering.taste;
 }
-export const hasTaste = () => !(ordering?.snapshot === state.data.snapshot ? ordering.taste : taste()).empty;
+export function byTaste(items, options) {
+  const known = visitTaste();
+  const original = new Map(items.map((item) => [item.id, item]));
+  return blend(known.empty ? items : items.map(inBoth), known, options).map((item) => original.get(item.id));
+}
+export const hasTaste = () => !visitTaste().empty;
 
 // O nome da coleção é livre e pode ter dois-pontos: só o primeiro separa.
 const splitView = (view) => { const [kind] = view.split(":"); return [kind, view.slice(kind.length + 1)]; };

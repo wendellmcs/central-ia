@@ -43,7 +43,8 @@ function layout() {
 
 // Trocar a peça entre apertar e soltar engole o clique: todo desenho espera o botão subir.
 let pressed = false, owed = false;
-addEventListener("pointerdown", () => { pressed = true; }, true);
+// Só o botão principal clica; o direito abre o menu do navegador, que pode engolir o soltar.
+addEventListener("pointerdown", ({ button, ctrlKey }) => { pressed = button === 0 && !ctrlKey; }, true);
 const release = () => {
   pressed = false;
   // Depois do clique, que vem logo em seguida.
@@ -92,10 +93,12 @@ const quiet = (promise) => promise.then(() => true, (error) => { toast(error.mes
 let frontScroll = 0;
 
 app.select = (id, { open = false } = {}) => {
+  const item = findItem(id);
+  if (item) state.archived.set(id, item);
   state.selectedId = id;
   if (state.view === "capa") { if (!state.reading) frontScroll = page.scrollTop; state.reading = true; } else if (open) root.dataset.tela = "leitura";
   if (!isRead(id)) { state.data.readIds = [...state.data.readIds, id]; quiet(send("MARK_READ", { ids: [id] })).then((ok) => { if (!ok) { state.data.readIds = state.data.readIds.filter((entry) => entry !== id); app.render(); } }); }
-  if (open) noteOpened(findItem(id));
+  if (open) noteOpened(item);
   app.render();
   scrollToSelected();
   if (state.reading || (open && matchMedia("(max-width: 720px)").matches)) document.getElementById("leitura").focus({ preventScroll: true });
@@ -125,12 +128,13 @@ app.toggleSaved = async (item) => {
 
 app.mark = async (item, quote) => {
   if (!await keepTranslation(item)) return;
-  const { saved } = await send("ADD_QUOTE", { item, quote });
+  const { saved, repeated } = await send("ADD_QUOTE", { item, quote });
   getSelection().removeAllRanges();
-  toast(saved ? "Trecho marcado. A notícia foi para os salvos." : "Trecho marcado", { label: "Desfazer", run: async () => { if (saved) await quiet(send("TOGGLE_SAVED", { item })); else await quiet(send("REMOVE_QUOTE", { id: item.id, text: quote.text })); } });
+  if (repeated) { toast("Este trecho já estava marcado"); return; }
+  toast(saved ? "Trecho marcado. A notícia foi para os salvos." : "Trecho marcado", { label: "Desfazer", run: async () => { if (saved) await quiet(send("TOGGLE_SAVED", { item })); else await quiet(send("REMOVE_QUOTE", { id: item.id, quote })); } });
 };
 app.unmark = async (item, quote) => {
-  if (await quiet(send("REMOVE_QUOTE", { id: item.id, text: quote.text }))) toast("Marca retirada", { label: "Desfazer", run: () => quiet(send("ADD_QUOTE", { item, quote })) });
+  if (await quiet(send("REMOVE_QUOTE", { id: item.id, quote }))) toast("Marca retirada", { label: "Desfazer", run: () => quiet(send("ADD_QUOTE", { item, quote })) });
 };
 
 const signal = (item, way) => ({ ...signalOf(inBoth(item)), way });
@@ -141,7 +145,7 @@ app.vote = async (item, way) => {
   const undo = before?.way === way;
   if (!await quiet(send("TASTE", { id: item.id, signal: undo ? null : signal(item, way) }))) return;
   if (undo) toast("Pedido desfeito");
-  else toast(`Anotado: ${way > 0 ? "mais" : "menos"} disto. A capa muda na próxima vez que você a abrir.`, { label: "Desfazer", run: () => quiet(send("TASTE", { id: item.id, signal: before })) });
+  else toast(`Anotado: ${way > 0 ? "mais" : "menos"} disto. A capa muda na próxima vez que você a abrir.`, { label: "Desfazer", run: () => quiet(send("TASTE", { id: item.id, signal: before, undo: true })) });
 };
 
 const changeFollow = (term, remove) => send("CHANGE_TERM", { list: "followTerms", term, remove });
@@ -271,7 +275,7 @@ app.reload = async () => {
 
 function move(step) {
   const front = state.view === "capa";
-  const ids = front ? frontIds() : visibleIds();
+  const ids = front ? frontIds().filter((id) => findItem(id)) : visibleIds();
   if ((isPage() && !front) || !ids.length) return;
   const at = ids.indexOf(state.selectedId);
   const next = ids[at < 0 ? 0 : Math.min(ids.length - 1, Math.max(0, at + step))];
@@ -287,6 +291,8 @@ const SHORTCUTS = {
 
 document.addEventListener("keydown", (event) => {
   if (dialog.open || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+  // Menu aberto: o Esc é dele, e letra solta não age na notícia de trás.
+  if (document.querySelector(".mais-menu:popover-open")) return;
   const typing = event.target.closest?.("input:not([type=checkbox], [type=radio]), textarea, select");
   if (event.key === "Escape") {
     if (closeMenu()) return;
@@ -323,6 +329,9 @@ const hasDraft = (where = "") => [...page.querySelectorAll(`${where} [data-rascu
 
 let pending = 0, fromOutside = false;
 const touchedSince = new Set();
+// Refazer a página desmancharia o texto que a pessoa está selecionando: espera a seleção acabar.
+const selecting = () => { const selection = getSelection(); return !selection.isCollapsed && page.contains(selection.anchorNode); };
+document.addEventListener("selectionchange", () => { if (touchedSince.size && !selecting()) drawChanges(); });
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local" || !state.data) return;
   // Apagaram tudo em outra janela: recomeça do zero em vez de mostrar o que não existe mais.
@@ -352,6 +361,7 @@ function drawChanges() {
     if (state.view === "ajustes") { if (fields.has("health") && !page.querySelector("input:focus") && !hasDraft("#sec-fontes")) redraw("fontes"); return; }
     // Análise pronta não aparece em nenhuma página inteira: refazê-la só tiraria a seleção de quem está lendo.
     if (state.view === "perguntar" || page.querySelector("iframe") || (isPage() && fields.size === 1 && fields.has("readings"))) return;
+    if (isPage() && selecting()) { fields.forEach((field) => touchedSince.add(field)); return; }
     if (isPage()) { drawPage(); return; }
     if (state.reading) { renderReader(); return; }
     if ((fields.has("snapshot") || fields.has("health")) && document.activeElement?.id !== "busca") renderListHeader();

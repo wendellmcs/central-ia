@@ -113,3 +113,43 @@ test("cópia de segurança leva gosto e assuntos seguidos, e a da 1.0 continua v
   await restoreBackup(old, []);
   assert.deepEqual((await getTaste()).signals, {});
 });
+
+test("desfazer o voto volta ao que era antes, mesmo que antes fosse só uma abertura", async () => {
+  memory();
+  const one = signalOf(item("a", "verge", "Robô humanoide"));
+  await recordSignal("a", { ...one, way: 0 });
+  const before = (await getTaste()).signals.a;
+  await recordSignal("a", { ...one, way: 1 });
+  await recordSignal("a", before, { undo: true });
+  assert.deepEqual((await getTaste()).signals.a, before);
+});
+
+test("restaurar: “Esquecer tudo” continua valendo, e o pedido da cópia vence uma simples abertura", async () => {
+  memory();
+  await forgetTaste();
+  const one = signalOf(item("a", "verge", "Robô humanoide"));
+  await recordSignal("a", { ...one, way: -1 });
+  await recordSignal("b", { ...one, way: 1 });
+  const copy = JSON.parse(JSON.stringify(await buildBackup([])));
+  memory();
+  await recordSignal("a", { ...one, way: 0 });
+  await recordSignal("b", { ...one, way: -1 });
+  await restoreBackup(copy, []);
+  const taste = await getTaste();
+  assert.equal(taste.since, copy.taste.since);
+  assert.deepEqual([taste.signals.a.way, taste.signals.b.way], [-1, -1]);
+  await restoreBackup({ ...copy, taste: { since: "2999-01-01T00:00:00.000Z" } }, []);
+  assert.equal((await getTaste()).since, copy.taste.since, "data no futuro desligaria o aprendizado");
+});
+
+test("a primeira notícia aberta não muda a ordem da visita; a próxima visita, sim", async () => {
+  const { hasTaste, newOrder, state } = await import("../ui/state.mjs");
+  const signals = { a: { ...signalOf(item("a", "verge", "Robô Humanoide")), way: 0, at: new Date().toISOString() } };
+  state.data = { snapshot: { items: [] }, saved: {}, translations: {}, settings: { followTerms: [], learn: true }, taste: { signals: {}, since: "" } };
+  newOrder();
+  assert.equal(hasTaste(), false);
+  state.data.taste = { signals, since: "" };
+  assert.equal(hasTaste(), false);
+  newOrder();
+  assert.equal(hasTaste(), true);
+});

@@ -14,7 +14,9 @@ export function rangesFor(blocks, quotes = []) {
     if (at >= 0) found[at].push([start, start + text.length]);
     return at >= 0;
   };
-  for (const { text, block = 0, start = 0 } of quotes) {
+  for (const { text, block = 0, start = 0, parts } of quotes) {
+    // Cada pedaço sabe de onde saiu; o texto deles vem emendado por quebras de linha.
+    if (parts) { let from = 0; for (const part of parts) { put(text.slice(from, from + part.length), part.block, part.start); from += part.length + 1; } continue; }
     // Código tem quebra de linha dentro do próprio parágrafo: tenta inteiro antes de dividir.
     if (!put(text, block, start)) text.split("\n").forEach((part, index, all) => { if (part && all.length > 1) put(part, block + index, index ? 0 : start); });
   }
@@ -36,7 +38,9 @@ export function quoteFrom(selection, box) {
     const text = node.textContent.slice(from, to);
     return { text: text.trim(), block: Number(node.dataset.bloco), start: from + text.length - text.trimStart().length };
   }).filter((piece) => piece.text);
-  return pieces.length ? { text: pieces.map((piece) => piece.text).join("\n"), block: pieces[0].block, start: pieces[0].start } : null;
+  if (!pieces.length) return null;
+  const parts = pieces.map(({ text, block, start }) => ({ block, start, length: text.length }));
+  return { text: pieces.map((piece) => piece.text).join("\n"), block: pieces[0].block, start: pieces[0].start, ...(parts.length > 1 && { parts }) };
 }
 
 // O botão que aparece ao lado do que foi selecionado. `boxOf` diz onde se pode marcar.
@@ -61,6 +65,8 @@ export function watchSelection(boxOf, button) {
   document.addEventListener("selectionchange", soon);
   document.addEventListener("scroll", () => { if (!getSelection().isCollapsed) soon(); }, true);
   addEventListener("resize", soon);
-  addEventListener("pointerdown", (event) => { held = event.target !== button && !button.contains(event.target); }, true);
-  for (const name of ["pointerup", "pointercancel"]) addEventListener(name, () => { held = false; soon(); }, true);
+  const onButton = ({ target }) => target instanceof Node && button.contains(target);
+  addEventListener("pointerdown", (event) => { held = event.button === 0 && !event.ctrlKey && !onButton(event); }, true);
+  // No toque, o clique vem depois de o dedo subir: esconder o botão aqui jogaria o clique no que está embaixo.
+  for (const name of ["pointerup", "pointercancel"]) addEventListener(name, (event) => { held = false; if (!onButton(event)) soon(); }, true);
 }

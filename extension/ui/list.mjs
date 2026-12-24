@@ -110,7 +110,7 @@ function findOlder(again = false) {
   const { view, query, topic } = state;
   const term = view.startsWith("seguir:") && view.slice(7);
   const group = term ? { test: (item) => follows(item, term) } : GROUPS[view.replace("grupo:", "")];
-  const key = query.trim().length > 1 && (view === "hoje" || group) ? JSON.stringify([view, query.trim(), topic]) : "";
+  const key = query.trim().length > 1 && (view === "hoje" || group) ? JSON.stringify([view, query.trim(), topic, state.data.settings.mutedTerms]) : "";
   if (key === older.key && !again) return;
   clearTimeout(olderTimer);
   const search = older = { key, items: [], pending: Boolean(key) };
@@ -146,7 +146,7 @@ export function renderList() {
   const { scrollTop } = box;
   const focused = box.contains(document.activeElement) ? document.activeElement : null;
   const focusId = focused?.closest(".linha")?.dataset.id;
-  const focusClass = focused?.classList.contains("botao-icone") ? ".botao-icone" : ".linha-abrir";
+  const focusClass = focused?.matches("[aria-haspopup]") ? "[aria-haspopup]" : focused?.classList.contains("botao-icone") ? ".botao-icone" : ".linha-abrir";
   const parts = [];
   if (items.length) {
     const list = box.querySelector(":scope > ul") || el("ul");
@@ -157,7 +157,8 @@ export function renderList() {
   if (older.key && (items.length || old.length || older.pending || older.failed)) parts.push(olderSection(old, box));
   arrange(box, parts.length ? parts : [emptyState()]);
   box.scrollTop = scrollTop;
-  if (focused) {
+  if (focused?.isConnected) focused.focus({ preventScroll: true });
+  else if (focused) {
     // A linha em foco pode ter saído da lista: o teclado segue na que ficou no lugar dela.
     const id = visible.includes(focusId) ? focusId : visible[Math.min(Math.max(0, before.indexOf(focusId)), visible.length - 1)];
     (id && box.querySelector(`[data-id="${CSS.escape(id)}"] ${focusClass}`) || box).focus({ preventScroll: true });

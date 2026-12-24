@@ -30,3 +30,9 @@ test("Markdown leva os trechos e a anotação, cada um com o seu nome", () => {
   assert.match(text, /R\n\n\*\*Trechos marcados\*\*\n\n> um\n> dois\n\n> três\n\n\*\*Anotação\*\*\n\n> ler\n> depois/);
   assert.equal(savedNotes({ note: "" }), "", "salvo da 1.0 não tem trechos");
 });
+
+test("trecho que passa por um bloco de código marca cada pedaço no lugar de onde saiu", () => {
+  const code = ["import numpy as np no começo.", "Veja o exemplo:", "import numpy as np\nx = 1\nprint(x)", "Depois do código."].map((text) => ({ tag: "p", text }));
+  const quote = { text: "exemplo:\nimport numpy as np\nx = 1\nprint(x)\nDepois", block: 1, start: 7, parts: [{ block: 1, start: 7, length: 8 }, { block: 2, start: 0, length: 33 }, { block: 3, start: 0, length: 6 }] };
+  assert.deepEqual(rangesFor(code, [quote]), [[], [[7, 15]], [[0, 33]], [[0, 6]]]);
+});

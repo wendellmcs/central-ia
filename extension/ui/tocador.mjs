@@ -1,7 +1,7 @@
 // O tocador do rodapé: continua na tela enquanto a pessoa passeia pela Central.
 import { VOICE_RATES } from "../storage.mjs";
 import { app, findItem, shown, state } from "./state.mjs";
-import { el, icon, iconButton } from "./dom.mjs";
+import { el, icon, iconButton, toast } from "./dom.mjs";
 import { playing, setVoice, skip, stopSpeaking, togglePause } from "./voice.mjs";
 import { save } from "./settings.mjs";
 
@@ -34,7 +34,7 @@ function build() {
     rate: el("select", { id: "tocador-velocidade", "aria-label": "Velocidade da voz", onchange: ({ target }) => {
       const voiceRate = Number(target.value);
       setVoice({ rate: voiceRate, name: state.data.settings.voiceName });
-      save({ voiceRate }).catch(() => {});
+      save({ voiceRate }).catch((error) => { toast(error.message); app.applyAppearance(); drawPlayer(); });
     } }, ...VOICE_RATES.map((rate) => el("option", { value: rate }, rateLabel(rate)))),
   };
   box().replaceChildren(parts.bar, el("div.tocador-botoes", {}, parts.back, parts.pause, parts.ahead), parts.title, parts.rate, iconButton("fechar", "Parar de ouvir", stopSpeaking, { id: "tocador-fechar" }));
