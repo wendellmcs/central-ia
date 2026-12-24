@@ -1,5 +1,5 @@
 import { SOURCE_IDS, collectNews, askAi, failureText, fetchText, canonicalUrl, rankItems, isMuted, createTranslationPrompt, createReadingPrompt, hasSubstance, createDailyPrompt, parseReadings, pickHighlights, discoverFeedLink, extractYoutubeChannelFeed, youtubeChannelIdFromUrl, matchWatchTerms, isLocalEndpoint } from './sources.mjs';
-import { getSettings, updateSettings, getSnapshot, saveSnapshot, recordUsage, getDailyTokens, getUsage, getTranslations, saveTranslations, translationOf, getReadings, saveReading, getSeenIds, markSeen, diffNewIds, getSaved, toggleSaved, updateSaved, getReadIds, markRead, toggleRead, getWeekLog, recordWeekEntries, getDigests, saveDigest, getQueue, saveQueue, getHealth, recordHealth, getVisit, saveVisit, restoreBackup, localDateKey, clearLocalData, normalizeCustomFeeds } from './storage.mjs';
+import { getSettings, updateSettings, getSnapshot, saveSnapshot, recordUsage, getDailyTokens, getUsage, getTranslations, saveTranslations, translationOf, getReadings, saveReading, getSeenIds, markSeen, diffNewIds, getSaved, toggleSaved, updateSaved, getReadIds, markRead, toggleRead, getWeekLog, recordWeekEntries, getDigests, saveDigest, getQueue, saveQueue, getHealth, recordHealth, getVisit, saveVisit, restoreBackup, localDateKey, clearLocalData, normalizeCustomFeeds, getTaste, recordSignal, forgetTaste } from './storage.mjs';
 import { archiveNews, clearArchive, pruneArchive } from './arquivo.mjs';
 
 const extensionApi = globalThis.chrome || globalThis.browser;
@@ -286,7 +286,7 @@ async function getState() {
     settings: withoutKey(await getSettings(SOURCE_IDS)), snapshot: await getSnapshot(), saved,
     readIds: await getReadIds(), translations: await getTranslations(), readings: await getReadings(),
     digests: await getDigests(), weekLog: await getWeekLog(), health: await getHealth(), visit: await getVisit(),
-    usage: await getUsage(), dailyTokens: await getDailyTokens(),
+    taste: await getTaste(), usage: await getUsage(), dailyTokens: await getDailyTokens(),
   };
 }
 
@@ -294,13 +294,13 @@ const handlers = {
   GET_STATE: getState,
   REFRESH_NOW: () => refreshFeed({ reason: 'manual' }),
   // Listas têm mensagem própria: uma janela desatualizada não pode apagar o que outra acabou de incluir.
-  SAVE_SETTINGS: async ({ settings: { customFeeds: _feeds, watchTerms: _watch, mutedTerms: _muted, ...patch } = {} }) => ({ settings: withoutKey(await changeSettings(patch)) }),
+  SAVE_SETTINGS: async ({ settings: { customFeeds: _feeds, watchTerms: _watch, mutedTerms: _muted, followTerms: _follow, ...patch } = {} }) => ({ settings: withoutKey(await changeSettings(patch)) }),
   TOGGLE_SOURCE: async ({ ids, enabled }) => ({ settings: withoutKey(await changeSettings(({ enabledFeeds }) => {
     const rest = enabledFeeds.filter((id) => !ids.includes(id));
     return { enabledFeeds: enabled ? [...rest, ...ids] : rest };
   })) }),
   CHANGE_TERM: async ({ list, term, remove }) => {
-    if (!['watchTerms', 'mutedTerms'].includes(list)) return { error: 'Lista desconhecida.' };
+    if (!['watchTerms', 'mutedTerms', 'followTerms'].includes(list)) return { error: 'Lista desconhecida.' };
     const same = (entry) => entry.toLocaleLowerCase('pt-BR') === String(term).trim().toLocaleLowerCase('pt-BR');
     const settings = await updateSettings((current) => ({ ...current, [list]: remove ? current[list].filter((entry) => !same(entry)) : [...current[list], term] }), SOURCE_IDS);
     await updateBadge().catch(() => {});
@@ -310,6 +310,8 @@ const handlers = {
   IMPORT_FEEDS: ({ feeds }) => changeFeeds((current) => [...current, ...(Array.isArray(feeds) ? feeds : [])]),
   REMOVE_CUSTOM_FEED: ({ id }) => changeFeeds((current) => current.filter((feed) => feed.id !== id)),
   TOGGLE_CUSTOM_FEED: ({ id, enabled }) => changeFeeds((current) => current.map((feed) => (feed.id === id ? { ...feed, enabled: enabled !== false } : feed))),
+  TASTE: async ({ id, signal }) => ({ taste: await recordSignal(id, signal) }),
+  FORGET_TASTE: async () => ({ taste: await forgetTaste() }),
   TOGGLE_SAVED: ({ item }) => toggleSaved(item),
   UPDATE_SAVED: ({ id, collection, note }) => updateSaved(id, { collection, note }),
   TOGGLE_READ: ({ id }) => toggleRead(id),

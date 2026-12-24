@@ -170,6 +170,16 @@ function timeline(item) {
     el("p.ajuda", {}, "Reunidas automaticamente pelos títulos. Pode haver engano."));
 }
 
+function tastePanel(item) {
+  if (!item.sourceId || item.kind === "reading") return null;
+  const way = state.data.taste.signals[item.id]?.way || 0;
+  return el("section.bloco.nao-imprime", { id: "gosto" }, el("h2", {}, "Quer ver mais notícias assim?"), el("div.acoes", {},
+    button("Mais disto", () => app.vote(item, 1), { iconName: "gostei", id: "mais-disto", "aria-pressed": String(way === 1) }),
+    button("Menos disto", () => app.vote(item, -1), { iconName: "naoGostei", id: "menos-disto", "aria-pressed": String(way === -1) }),
+    button("Seguir assunto", () => app.follow(item), { iconName: "adicionar", id: "seguir-assunto" }),
+    button("Por que estou vendo isto?", () => app.why(item), { kind: "texto", id: "por-que" })));
+}
+
 function related(item) {
   const sameCase = new Set(caseOf(item.id));
   const items = relatedStories(item, feedItems().filter((other) => !sameCase.has(other)));
@@ -210,7 +220,7 @@ export function renderReader(force = false) {
   }
   const seen = shown(item);
   const saved = state.data.saved[item.id];
-  const signature = JSON.stringify([item.id, seen, Boolean(saved), saved?.collection, saved?.note, isRead(item.id), readingOf(item.id)?.at, item.sources?.length, caseOf(item.id).map((other) => shown(other).title)]);
+  const signature = JSON.stringify([item.id, seen, Boolean(saved), saved?.collection, saved?.note, isRead(item.id), readingOf(item.id)?.at, item.sources?.length, caseOf(item.id).map((other) => shown(other).title), state.data.taste.signals[item.id]?.way]);
   if (!force && signature === drawn) return;
   const sameItem = box().dataset.id === item.id;
   // Quem está escrevendo uma anotação não pode perder o texto porque chegou notícia.
@@ -239,7 +249,7 @@ export function renderReader(force = false) {
       item.kind !== "reading" && button(reading?.analysis ? "Refazer a análise" : "Analisar com IA", task("analisar", item, () => doAnalyze(item)), { iconName: "leitura", id: "analisar", "aria-busy": busyMark("analisar", item) })),
     analysisPanel(item), fullText(item), savedPanel(item),
     item.videos?.length > 0 && el("section.bloco.nao-imprime", {}, el("h2", {}, "Vídeos sobre isto"), el("div.grade-videos", {}, ...item.videos.map((video) => videoCard(video, "h3")))),
-    timeline(item), sources(item), related(item)));
+    timeline(item), sources(item), tastePanel(item), related(item)));
   box().scrollTop = sameItem ? scrollTop : 0;
   if (sameItem && focused) (document.getElementById(focused.id) || document.getElementById(FOCUS_NEXT[focused.id]) || box()).focus({ preventScroll: true });
 }

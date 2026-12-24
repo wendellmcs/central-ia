@@ -18,6 +18,7 @@ function item(view, label, iconName, count = 0, extra = "") {
 
 const brand = el("p.marca", {}, "Central ", el("span", {}, "IA"));
 const savedTitle = el("h2.menu-titulo", {}, "Guardadas");
+const followTitle = el("h2.menu-titulo", {}, "Seguindo");
 const groupsTitle = el("h2.menu-titulo", {}, "Assuntos");
 const footer = el("div.menu-fim", {}, item("ajustes", "Ajustes", "ajustes"), button("Atalhos do teclado", () => app.showShortcuts(), { kind: "texto" }));
 
@@ -33,6 +34,8 @@ export function renderMenu() {
     item("salvos", VIEWS.salvos.label, VIEWS.salvos.icon, total.salvos),
     ...collections().map((name) => item(`colecao:${name}`, name, null, 0, ".recuado")),
     item("leituras", VIEWS.leituras.label, VIEWS.leituras.icon, total.leituras),
+    ...(state.data.settings.followTerms.length ? [followTitle] : []),
+    ...state.data.settings.followTerms.map((term) => item(`seguir:${term}`, term, null, total[`seguir:${term}`])),
     ...(groups.length ? [groupsTitle] : []),
     ...groups.map(([id, group]) => item(`grupo:${id}`, group.label, null, total[`grupo:${id}`])),
     footer,

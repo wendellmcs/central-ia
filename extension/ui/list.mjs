@@ -1,6 +1,6 @@
 import { isMuted } from "../sources.mjs";
 import { searchArchive } from "../arquivo.mjs";
-import { GROUPS, SORTS, TOPICS, app, caseOf, isNew, isRead, isSaved, listItems, matchesQuery, shown, state, topicOf, viewLabel } from "./state.mjs";
+import { GROUPS, SORTS, TOPICS, app, caseOf, follows, isNew, newOrder, isRead, isSaved, listItems, matchesQuery, shown, state, topicOf, viewLabel } from "./state.mjs";
 import { arrange, button, el, formatNumber, icon, iconButton, plural, safeImage, timeAgo, timeTag } from "./dom.mjs";
 
 const rows = new Map();
@@ -19,6 +19,7 @@ export function renderListHeader() {
     el("div.titulo-linha", {},
       iconButton("menu", "Abrir o menu", app.openMenu, { className: "botao-icone so-estreito", id: "abrir-menu" }),
       el("h1", {}, viewLabel()),
+      state.view.startsWith("seguir:") && iconButton("fechar", `Deixar de seguir ${viewLabel()}`, () => app.unfollow(viewLabel()), { id: "deixar-seguir" }),
       app.canOpenPanel() && iconButton("painel", "Abrir no painel lateral", app.openPanel),
       iconButton("lida", "Marcar todas desta lista como lidas", app.markAllRead),
       iconButton("atualizar", "Atualizar notícias (R)", app.refresh, { id: "atualizar", "aria-busy": state.refreshing ? "true" : undefined })),
@@ -39,6 +40,7 @@ export function renderListHeader() {
 
 // Outra busca, tema ou ordem é outra lista: começa do topo.
 function refilter() {
+  newOrder();
   renderList();
   document.getElementById("lista-corpo").scrollTop = 0;
 }
@@ -54,7 +56,8 @@ function createRow(item, seen) {
       item.sourceCount > 1 && el("span", {}, `+${plural(item.sourceCount - 1, "fonte", "fontes")}`),
       caseOf(item.id).length > 1 && el("span", {}, `${caseOf(item.id).length} no mesmo assunto`),
       item.score > 0 && el("span", { title: "Votos ou estrelas na origem" }, `▲ ${formatNumber(item.score)}`),
-      iconButton("salvar", saved ? "Remover dos salvos" : "Salvar", () => app.toggleSaved(item), { "aria-pressed": String(saved) })),
+      iconButton("salvar", saved ? "Remover dos salvos" : "Salvar", () => app.toggleSaved(item), { "aria-pressed": String(saved) }),
+      item.sourceId && iconButton("mais", "Mais ações", (event) => app.itemMenu(item, event.currentTarget), { "aria-haspopup": "true" })),
     el("div.linha-texto", {},
       el("button.linha-abrir", { onclick: () => app.select(item.id, { open: true }), lang: seen.translated || item.lang === "pt" ? undefined : "en" }, el("span", {}, seen.title)),
       seen.summary && el("p.linha-resumo", {}, seen.summary)),
@@ -103,7 +106,8 @@ let olderTimer = 0;
 // Só as listas de notícias alcançam o que já saiu delas; salvos e análises não saem.
 function findOlder(again = false) {
   const { view, query, topic } = state;
-  const group = GROUPS[view.replace("grupo:", "")];
+  const term = view.startsWith("seguir:") && view.slice(7);
+  const group = term ? { test: (item) => follows(item, term) } : GROUPS[view.replace("grupo:", "")];
   const key = query.trim().length > 1 && (view === "hoje" || group) ? JSON.stringify([view, query.trim(), topic]) : "";
   if (key === older.key && !again) return;
   clearTimeout(olderTimer);

@@ -30,7 +30,11 @@ const ICONS = {
   baixar: "M12 4v11M8 11.5 12 15l4-3.5M5 19h14",
   imprimir: "M7 9V4h10v5M7 17H4V9h16v8h-3M7 14h10v6H7z",
   seguir: "M9.5 5.5 16 12l-6.5 6.5",
-  mais: "M6 12h.01M12 12h.01M18 12h.01",
+  gostei: "M7 11v8H4v-8zM7 11l4-7c1.5 0 2.3 1 2 2.500L12.500 10H19a1.500 1.500 0 0 1 1.500 1.800l-1.300 6A1.500 1.500 0 0 1 17.700 19H7",
+  naoGostei: "M7 13V5H4v8zM7 13l4 7c1.500 0 2.300-1 2-2.500L12.500 14H19a1.500 1.500 0 0 0 1.500-1.800l-1.300-6A1.500 1.500 0 0 0 17.700 5H7",
+  adicionar: "M12 5v14M5 12h14",
+  duvida: "M9 9.500a3 3 0 1 1 4.500 2.600c-1 .6-1.500 1.200-1.500 2.400M12 17.500h.01",
+  mais: "M5 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M11 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0M17 12a1 1 0 1 0 2 0 1 1 0 1 0-2 0",
   alerta: "M12 4 3 19h18zM12 10v4M12 16.5h.01",
 };
 
@@ -79,6 +83,19 @@ export function iconButton(name, label, onclick, extra = {}) {
 
 export function button(label, onclick, { iconName, kind = "secundario", ...extra } = {}) {
   return el(`button.botao.${kind}`, { onclick, ...extra }, iconName && icon(iconName), el("span", {}, label));
+}
+
+// Menu de ações junto do botão que o abriu. Esc, clique fora e volta do foco são do próprio navegador.
+export function openMenu(opener, choices) {
+  document.getElementById("linha-menu")?.remove();
+  const menu = el("div.mais-menu", { id: "linha-menu", popover: "auto" }, ...choices.filter(Boolean).map(([iconName, label, id, run, pressed]) => button(label, () => { menu.hidePopover(); run(); }, { iconName, kind: "texto", id, "aria-pressed": pressed })));
+  menu.addEventListener("toggle", ({ newState }) => { if (newState === "closed") menu.remove(); });
+  document.body.append(menu);
+  menu.showPopover();
+  const { right, bottom, top } = opener.getBoundingClientRect(), { width, height } = menu.getBoundingClientRect();
+  menu.style.left = `${Math.max(8, Math.min(right - width, innerWidth - width - 8))}px`;
+  menu.style.top = `${bottom + 4 + height > innerHeight ? Math.max(8, top - height - 4) : bottom + 4}px`;
+  menu.querySelector("button").focus();
 }
 
 export async function send(type, payload = {}) {

@@ -16,6 +16,7 @@ export const STORAGE_KEYS = Object.freeze({
   dailyTokens: "aiNews.dailyTokens",
   health: "aiNews.health",
   visit: "aiNews.visit",
+  taste: "aiNews.taste",
 });
 
 // Chaves de versões anteriores: nada mais as usa, mas "apagar tudo" precisa levá-las junto.
@@ -50,6 +51,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   customFeeds: [],
   watchTerms: [],
   mutedTerms: [],
+  followTerms: [],
+  learn: true,
 });
 
 // Fontes da versão 0.1: quem já tinha escolhas salvas mantém as dela e ganha as novas ligadas.
@@ -213,6 +216,8 @@ export function normalizeSettings(input = {}, feedIds = []) {
     notifications: input.notifications !== false,
     badge: input.badge !== false,
     digestEnabled: input.digestEnabled !== false,
+    learn: input.learn !== false,
+    followTerms: normalizeWatchTerms(input.followTerms),
     digestTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(input.digestTime) ? input.digestTime : DEFAULT_SETTINGS.digestTime,
     onboarded: input.onboarded === true,
     customFeeds: normalizeCustomFeeds(input.customFeeds),
@@ -488,6 +493,54 @@ export async function updateSaved(id, { collection, note } = {}) {
   });
 }
 
+// ---- Gosto: o que a pessoa pediu mais (1), pediu menos (-1) ou só abriu (0) ----
+const MAX_SIGNALS = 400;
+
+function normalizeSignal(input) {
+  const text = (value, max) => String(value || "").slice(0, max);
+  if (!input || typeof input !== "object" || !input.sourceId) return null;
+  return {
+    way: [-1, 1].includes(input.way) ? input.way : 0, sourceId: text(input.sourceId, 160), source: text(input.source, 120),
+    topic: /^[a-z]{1,20}$/.test(input.topic) ? input.topic : "other", words: (Array.isArray(input.words) ? input.words : []).slice(0, 12).map((word) => text(word, 40)).filter(Boolean),
+    at: Date.parse(input.at) ? new Date(input.at).toISOString() : new Date().toISOString(),
+  };
+}
+
+function normalizeTaste(input) {
+  const signals = Object.entries(input?.signals && typeof input.signals === "object" ? input.signals : {}).map(([id, signal]) => [id.slice(0, 200), normalizeSignal(signal)]).filter(([, signal]) => signal);
+  return { signals: Object.fromEntries(signals), since: Date.parse(input?.since) ? input.since : "" };
+}
+
+// Cheio, sai primeiro o que só foi aberto, do mais antigo para o mais novo.
+function trimTaste(taste) {
+  const entries = Object.entries(taste.signals);
+  if (entries.length <= MAX_SIGNALS) return taste;
+  return { ...taste, signals: Object.fromEntries(entries.sort(([, a], [, b]) => Math.abs(b.way) - Math.abs(a.way) || b.at.localeCompare(a.at)).slice(0, MAX_SIGNALS)) };
+}
+
+export const getTaste = async () => normalizeTaste(await readRaw(STORAGE_KEYS.taste));
+
+export async function recordSignal(id, signal) {
+  const next = signal && normalizeSignal(signal);
+  return serialized(async () => {
+    const taste = normalizeTaste(await readRaw(STORAGE_KEYS.taste));
+    if (!signal) delete taste.signals[id];
+    // Abrir de novo não desfaz o que a pessoa disse.
+    else if (id && next && (next.way || !taste.signals[id]?.way)) taste.signals[id] = next;
+    const saved = trimTaste(taste);
+    await writeRaw(STORAGE_KEYS.taste, saved);
+    return saved;
+  });
+}
+
+export async function forgetTaste() {
+  return serialized(async () => {
+    const taste = { signals: {}, since: new Date().toISOString() };
+    await writeRaw(STORAGE_KEYS.taste, taste);
+    return taste;
+  });
+}
+
 export async function getReadIds() {
   return readIdList(STORAGE_KEYS.readIds, MAX_READ_IDS);
 }
@@ -612,7 +665,7 @@ export async function buildBackup(feedIds = []) {
   const { apiKey: _apiKey, endpointUrl: _endpointUrl, ...settings } = await getSettings(feedIds);
   return {
     format: BACKUP_FORMAT, version: 1, createdAt: new Date().toISOString(),
-    settings, saved: await getSaved(), readIds: await getReadIds(), digests: await getDigests(),
+    settings, taste: await getTaste(), saved: await getSaved(), readIds: await getReadIds(), digests: await getDigests(),
     // Salvos da versão 0.1 que ainda esperam a notícia reaparecer.
     favorites: onlyIds(await readRaw(STORAGE_KEYS.favorites)),
   };
@@ -639,6 +692,10 @@ export async function restoreBackup(backup, feedIds = []) {
   });
   if (onlyIds(backup.favorites).length) await addIds(STORAGE_KEYS.favorites, backup.favorites.slice(0, MAX_SAVED), MAX_SAVED);
   await markRead(backup.readIds);
+  await serialized(async () => {
+    const current = normalizeTaste(await readRaw(STORAGE_KEYS.taste));
+    await writeRaw(STORAGE_KEYS.taste, trimTaste({ ...current, signals: { ...normalizeTaste(backup.taste).signals, ...current.signals } }));
+  });
   for (const digest of Array.isArray(backup.digests) ? backup.digests.slice(0, MAX_DIGESTS) : []) {
     if (/^\d{4}-\d{2}-\d{2}$/.test(digest?.date)) await saveDigest(digest);
   }

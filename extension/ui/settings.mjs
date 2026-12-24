@@ -1,10 +1,11 @@
 // Ajustes: cada mudança é gravada na hora. Só a conexão com a IA tem botão, porque precisa ser testada.
 import { ALL_SOURCES, OPENAI, SOURCE_IDS, askAi, buildChatUrl, canonicalUrl, failureText, isLocalEndpoint } from "../sources.mjs";
+import { learned } from "../gosto.mjs";
 import { archiveSize } from "../arquivo.mjs";
 import { buildBackup, estimatePeriodCost, getSettings } from "../storage.mjs";
 import { browserAvailability, browserSession, hasOwnAi, translateFeed } from "./ai.mjs";
 import { fileName, fromOpml, toMarkdown, toOpml } from "./files.mjs";
-import { app, shown, state } from "./state.mjs";
+import { app, shown, state, taste } from "./state.mjs";
 import { busy, button, download, el, formatNumber, iconButton, link, plural, send, timeAgo, toast } from "./dom.mjs";
 import { pageFrame } from "./pages.mjs";
 
@@ -58,6 +59,7 @@ const INDEX = [
   section("ia", "Inteligência artificial", aiSection),
   section("fontes", "Fontes", sourcesSection),
   section("avisos", "Avisos e resumo do dia", alertsSection),
+  section("gosto", "Seu gosto", tasteSection),
   section("silenciados", "Silenciados", mutedSection),
   section("aparencia", "Aparência e abertura", lookSection),
   section("dados", "Seus dados", dataSection),
@@ -341,6 +343,24 @@ function alertsSection() {
   ];
 }
 
+function tasteSection() {
+  const { up, down } = learned(taste());
+  const list = (title, entries) => (entries.length ? [el("h3", {}, title), el("ul.termos", {}, ...entries.map(({ kind, label }) => el("li.termo", {}, `${label} `, el("small", {}, kind))))] : []);
+  return [
+    el("p.suave", {}, "A capa e a ordem “Para você” usam o que você pediu mais, pediu menos, salvou e abriu. Uma em cada quatro vem de fora do seu gosto, para variar. Tudo isto fica só neste navegador."),
+    ...terms("followTerms", "Seguir um assunto", "Ex.: Gemini, robótica", "gosto"),
+    check("learn", "Aprender com o que eu abro e salvo", "Desligado, só valem “Mais disto”, “Menos disto” e os assuntos seguidos."),
+    ...list("Aparece mais", up), ...list("Aparece menos", down),
+    !up.length && !down.length && el("p.ajuda", {}, "Ainda não aprendi nada. Use “Mais disto” e “Menos disto” nas notícias."),
+    el("div.acoes", {}, button("Esquecer tudo", confirmForget, { id: "esquecer-gosto" })),
+  ];
+}
+
+function confirmForget() {
+  app.dialog("Esquecer o seu gosto?", el("p", {}, "A Central esquece o que aprendeu com seus pedidos, salvos e leituras. As notícias salvas e os assuntos que você segue continuam."),
+    el("div.acoes", {}, button("Esquecer tudo", (event) => busy(event.currentTarget, async () => { state.data.taste = (await send("FORGET_TASTE")).taste; app.closeDialog(); redraw("gosto"); toast("Gosto esquecido"); }), { kind: "perigo", id: "confirmar-esquecer" }), button("Cancelar", app.closeDialog)));
+}
+
 function mutedSection() {
   return [el("p.suave", {}, "Notícias com estas palavras não aparecem na lista, nos avisos nem no resumo."), ...terms("mutedTerms", "Palavra ou expressão", "Ex.: criptomoeda", "silenciados")];
 }
@@ -389,7 +409,7 @@ function dataSection() {
       button("Baixar cópia de segurança", (event) => busy(event.currentTarget, async () => download(fileName("copia", "json"), JSON.stringify(await buildBackup(SOURCE_IDS), null, 2), "application/json")), { iconName: "baixar", id: "baixar-copia" }),
       button("Restaurar cópia", () => pickFile(".json", async (text) => { const { saved, left } = await send("RESTORE_BACKUP", { backup: JSON.parse(text) }); await app.reload(); toast(`Cópia restaurada: ${plural(saved, "notícia salva", "notícias salvas")}${left ? `. ${plural(left, "não coube", "não couberam")} no limite de 500` : ""}`); })),
       button("Exportar salvos em Markdown", exportSaved)),
-    el("p.ajuda", {}, "A cópia leva salvos, anotações, fontes e ajustes. As notícias antigas, a chave e o endereço da IA ficam de fora."),
+    el("p.ajuda", {}, "A cópia leva salvos, anotações, fontes e ajustes. Leva também o seu gosto. As notícias antigas, a chave e o endereço da IA ficam de fora."),
     el("div.acoes", {}, button("Apagar tudo", confirmErase, { kind: "perigo", id: "apagar-tudo" })),
     el("p.ajuda", {}, `Central IA ${chrome.runtime.getManifest().version}`),
   ];

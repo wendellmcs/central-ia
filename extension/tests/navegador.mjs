@@ -518,6 +518,78 @@ async function provar(nome) {
       await ir("hoje");
     });
     await p.tamanho(1440, 900);
+    await caso("mais e menos disto: na linha e na leitura, com desfazer, e mudam a ordem “Para você”", async () => {
+      await ir("hoje");
+      const ordenar = (valor) => p.avaliar(`const c = document.querySelector("#ordem"); c.value = "${valor}"; c.dispatchEvent(new Event("change", { bubbles: true })); return [...document.querySelectorAll(".linha")].map((n) => n.dataset.id)`);
+      const antes = await ordenar("relevancia");
+      const alvo = antes[0];
+      await p.clicar(`.linha[data-id="${alvo}"] [aria-label="Mais ações"]`);
+      await p.clicar("#linha-menos");
+      await ate(async () => (await guardado("taste"))?.signals[alvo]?.way === -1, "pedido gravado");
+      assert.deepEqual(Object.keys((await guardado("taste")).signals[alvo]).sort(), ["at", "source", "sourceId", "topic", "way", "words"], "nada além do necessário");
+      const depois = await ordenar("voce");
+      assert.ok(depois.indexOf(alvo) > antes.indexOf(alvo), "desceu");
+      assert.equal(depois.length, antes.length, "nada some");
+      assert.deepEqual(await ordenar("relevancia"), antes, "relevância não usa o gosto");
+      await p.clicar(`.linha[data-id="${alvo}"] .linha-abrir`);
+      await ate(() => p.avaliar("return document.querySelector('#menos-disto')?.getAttribute('aria-pressed') === 'true'"), "marcado na leitura");
+      await p.clicar("#mais-disto");
+      await ate(async () => (await guardado("taste")).signals[alvo]?.way === 1, "trocou");
+      await p.clicar("#aviso button");
+      await ate(async () => (await guardado("taste")).signals[alvo]?.way === -1, "desfeito");
+      // Votar com a ordem “Para você” na tela não tira a linha de baixo do mouse; escolher a ordem de novo, sim.
+      const ids = () => p.avaliar("return [...document.querySelectorAll('.linha')].map((n) => n.dataset.id)");
+      const parada = await ordenar("voce"), primeira = parada[0];
+      await p.clicar(`.linha[data-id="${primeira}"] [aria-label="Mais ações"]`);
+      await p.clicar("#linha-menos");
+      await ate(async () => (await guardado("taste")).signals[primeira]?.way === -1, "segundo pedido");
+      await esperar(200);
+      assert.deepEqual(await ids(), parada, "não se embaralha na hora");
+      assert.notDeepEqual(await ordenar("voce"), parada, "muda ao escolher a ordem de novo");
+      // O mesmo botão outra vez desfaz.
+      await p.clicar(`.linha[data-id="${primeira}"] [aria-label="Mais ações"]`);
+      await p.clicar("#linha-menos");
+      await ate(async () => !(await guardado("taste")).signals[primeira], "pedido retirado");
+    });
+    await caso("abrir ensina um pouco, sem embaralhar a lista na hora", async () => {
+      const ids = () => p.avaliar("return [...document.querySelectorAll('.linha')].map((n) => n.dataset.id)");
+      await p.avaliar(`const c = document.querySelector("#ordem"); c.value = "voce"; c.dispatchEvent(new Event("change", { bubbles: true }))`);
+      const antes = await ids(), nova = antes[1];
+      // Os casos anteriores já abriram quase tudo: esta volta a ser desconhecida.
+      await p.avaliar(`await chrome.runtime.sendMessage({ type: "TASTE", id: ${JSON.stringify(nova)}, signal: null })`);
+      await ate(() => p.avaliar(`const { state } = await import(chrome.runtime.getURL("ui/state.mjs")); return !state.data.taste.signals[${JSON.stringify(nova)}]`), "tela sabe");
+      await p.clicar(`.linha[data-id="${nova}"] .linha-abrir`);
+      await ate(async () => (await guardado("taste")).signals[nova]?.way === 0, "abertura contada");
+      await esperar(200);
+      assert.deepEqual(await ids(), antes);
+    });
+    await caso("seguir assunto põe no menu e filtra; deixar de seguir tira", async () => {
+      await p.clicar("#seguir-assunto");
+      await p.digitar("#palavra-seguir", "agentes");
+      await p.clicar("#confirmar-seguir");
+      await aparece("#menu", "Seguindo");
+      await ir("seguir:agentes");
+      await ate(() => p.avaliar("return document.querySelector('#lista-topo h1').innerText === 'agentes'"), "lista do assunto");
+      const titulos = await p.avaliar("return [...document.querySelectorAll('#lista-corpo > ul > .linha')].map((n) => n.innerText)");
+      assert.ok(titulos.length > 0 && titulos.every((t) => /agentes/i.test(t)), titulos.join(" | "));
+      await p.clicar("#deixar-seguir");
+      await some("#menu", "Seguindo");
+    });
+    await caso("por que estou vendo isto, o que foi aprendido e esquecer tudo", async () => {
+      await ir("hoje");
+      const [alvo] = Object.entries((await guardado("taste")).signals).find(([, s]) => s.way === -1);
+      await p.avaliar(`document.querySelector('.linha[data-id="${alvo}"] .linha-abrir').click()`);
+      await p.clicar("#por-que");
+      await aparece("#motivos", "uma das suas fontes");
+      await aparece("#motivos", "Você pediu menos notícias como esta");
+      await p.clicar("#ver-gosto");
+      await aparece("#sec-gosto", "Aparece menos");
+      await p.clicar("#esquecer-gosto");
+      await p.clicar("#confirmar-esquecer");
+      await aparece("#sec-gosto", "Ainda não aprendi nada");
+      assert.deepEqual((await guardado("taste")).signals, {});
+      assert.ok(await guardado("saved"), "os salvos continuam");
+    });
     await caso("a janela em si nunca rola: ir a uma seção dos ajustes não desloca o menu", async () => {
       await p.avaliar("const { app } = await import(chrome.runtime.getURL('ui/state.mjs')); app.go('ajustes', 'dados')");
       await esperar(400);

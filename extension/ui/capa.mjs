@@ -2,7 +2,7 @@
 import { hasSubstance, pickHighlights } from "../sources.mjs";
 import { renderMarkdown } from "../markdown.mjs";
 import { localDateKey } from "../storage.mjs";
-import { GROUPS, app, caseOf, feedItems, isRead, shown, state } from "./state.mjs";
+import { GROUPS, app, byTaste, caseOf, feedItems, hasTaste, isRead, shown, state } from "./state.mjs";
 import { button, el, icon, iconButton, plural, safeImage, timeAgo, timeTag } from "./dom.mjs";
 import { emptyState } from "./list.mjs";
 import { digestSpeech } from "./pages.mjs";
@@ -22,9 +22,12 @@ function choose() {
   // De cada assunto entra só a primeira, com a contagem; as outras estão na leitura e na lista.
   const told = new Set();
   const items = feedItems().filter((item) => { if (told.has(item.id)) return false; caseOf(item.id).forEach((other) => told.add(other.id)); return true; });
-  const today = pickHighlights(items, { count: 1 + CARDS + BRIEF });
+  const count = 1 + CARDS + BRIEF;
+  // Com gosto aprendido, escolhe entre mais candidatas; sem ele, vale só a relevância.
+  const pick = (options) => (hasTaste() ? byTaste(pickHighlights(items, { ...options, count: 4 * count }), { count, perSource: 2 }) : pickHighlights(items, { ...options, count }));
+  const today = pick();
   // De madrugada ou com poucas fontes, um dia só não enche a capa.
-  const best = today.length > CARDS ? today : pickHighlights(items, { since: 0, count: 1 + CARDS + BRIEF });
+  const best = today.length > CARDS ? today : pick({ since: 0 });
   // A manchete precisa ter o que contar: foto e texto, ou ao menos texto.
   const full = best.filter(hasSubstance);
   const lead = full.find(pictured) || full[0] || best[0];

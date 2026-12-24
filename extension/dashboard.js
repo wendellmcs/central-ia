@@ -1,8 +1,9 @@
 // Liga as partes da tela: navegação, atalhos e o que muda no armazenamento.
 import { mentionsTerm } from "./sources.mjs";
+import { reasonsFor, signalOf, tasteWords } from "./gosto.mjs";
 import { STORAGE_KEYS } from "./storage.mjs";
-import { app, applyStorageChanges, findItem, isRead, sourceName, state } from "./ui/state.mjs";
-import { busy, button, el, iconButton, plural, send, toast } from "./ui/dom.mjs";
+import { app, applyStorageChanges, caseOf, findItem, inBoth, isRead, newOrder, shown, sourceName, state, taste } from "./ui/state.mjs";
+import { busy, button, el, iconButton, openMenu, plural, send, timeAgo, toast } from "./ui/dom.mjs";
 import { renderMenu } from "./ui/menu.mjs";
 import { renderList, renderListHeader, scrollToSelected, visibleIds } from "./ui/list.mjs";
 import { renderReader } from "./ui/reader.mjs";
@@ -62,6 +63,7 @@ app.render = () => {
 };
 
 app.go = (view, section) => {
+  newOrder();
   stopSpeaking();
   const changed = state.view !== view;
   state.view = view;
@@ -86,6 +88,7 @@ app.select = (id, { open = false } = {}) => {
   state.selectedId = id;
   if (state.view === "capa") { if (!state.reading) frontScroll = page.scrollTop; state.reading = true; } else if (open) root.dataset.tela = "leitura";
   if (!isRead(id)) { state.data.readIds = [...state.data.readIds, id]; quiet(send("MARK_READ", { ids: [id] })).then((ok) => { if (!ok) { state.data.readIds = state.data.readIds.filter((entry) => entry !== id); app.render(); } }); }
+  if (open) noteOpened(findItem(id));
   app.render();
   scrollToSelected();
   if (state.reading || (open && matchMedia("(max-width: 720px)").matches)) document.getElementById("leitura").focus({ preventScroll: true });
@@ -111,6 +114,59 @@ app.toggleSaved = async (item) => {
   if (!await quiet(send("TOGGLE_SAVED", { item }))) return;
   if (before) toast("Removida dos salvos", { label: "Desfazer", run: async () => { await quiet(send("TOGGLE_SAVED", { item })); await quiet(send("UPDATE_SAVED", { id: item.id, collection: before.collection, note: before.note })); } });
   else toast("Salva");
+};
+
+const signal = (item, way) => ({ ...signalOf(inBoth(item)), way });
+const noteOpened = (item) => { if (item?.sourceId && item.kind !== "reading" && state.data.settings.learn && !state.data.taste.signals[item.id]) send("TASTE", { id: item.id, signal: signal(item, 0) }).catch(() => {}); };
+
+app.vote = async (item, way) => {
+  const before = state.data.taste.signals[item.id] || null;
+  const undo = before?.way === way;
+  if (!await quiet(send("TASTE", { id: item.id, signal: undo ? null : signal(item, way) }))) return;
+  if (undo) toast("Pedido desfeito");
+  else toast(`Anotado: ${way > 0 ? "mais" : "menos"} disto. A capa muda na próxima vez que você a abrir.`, { label: "Desfazer", run: () => quiet(send("TASTE", { id: item.id, signal: before })) });
+};
+
+const changeFollow = (term, remove) => send("CHANGE_TERM", { list: "followTerms", term, remove });
+app.unfollow = async (term) => {
+  if (!await quiet(changeFollow(term, true))) return;
+  if (state.view === `seguir:${term}`) app.go("hoje");
+  toast(`Você não segue mais “${term}”`, { label: "Desfazer", run: () => quiet(changeFollow(term)) });
+};
+app.follow = (item) => {
+  const follow = (term) => busy(null, async () => {
+    if (!term) { input.focus(); return; }
+    await changeFollow(term);
+    app.closeDialog();
+    toast(`Seguindo “${term}”. Está no menu.`, { label: "Ver", run: () => app.go(`seguir:${term}`) });
+  });
+  const input = el("input", { type: "text", id: "palavra-seguir", maxLength: 60, placeholder: "Ex.: robótica", onkeydown: (event) => { if (event.key === "Enter") follow(input.value.trim()); } });
+  // Nome próprio costuma ser o assunto: vem primeiro.
+  const named = (word) => Number(/^\p{Lu}|\d/u.test(word));
+  const ideas = tasteWords(shown(item).title).sort((a, b) => named(b) - named(a)).slice(0, 5);
+  app.dialog("Seguir um assunto", el("p.suave", {}, "O assunto ganha um lugar no menu, com tudo o que citar a palavra."),
+    ideas.length > 0 && el("div.acoes", { id: "ideias-seguir" }, ...ideas.map((word) => button(word, () => follow(word)))),
+    el("label.campo", {}, el("span", {}, "Outra palavra ou expressão"), input), el("div.acoes", {}, button("Seguir", () => follow(input.value.trim()), { kind: "primario", id: "confirmar-seguir" })));
+  input.focus();
+};
+
+app.why = (item) => {
+  const loud = (item.score || 0) + 2 * (item.comments || 0) >= 50;
+  app.dialog("Por que estou vendo isto?", el("ul", { id: "motivos" }, ...[
+    `Vem de ${item.source}, uma das suas fontes.`, item.publishedAt && `Foi publicada ${timeAgo(item.publishedAt)}. As mais novas sobem.`,
+    item.lang === "pt" && "Já é em português.", item.sourceCount > 1 && `${plural(item.sourceCount, "fonte publicou", "fontes publicaram")} a mesma notícia.`,
+    caseOf(item.id).length > 1 && `Há ${caseOf(item.id).length} notícias sobre o mesmo assunto.`, loud && "Teve muitos votos ou comentários na origem.",
+    ...reasonsFor(taste(), inBoth(item))].filter(Boolean).map((text) => el("li", {}, text))),
+  el("p.ajuda", {}, "Seu gosto muda a capa e a ordem “Para você”. As outras ordens não o usam."),
+  el("div.acoes", {}, button("Ver o que a Central aprendeu", () => { app.closeDialog(); app.go("ajustes", "gosto"); }, { id: "ver-gosto" })));
+};
+
+app.itemMenu = (item, opener) => {
+  const way = state.data.taste.signals[item.id]?.way;
+  openMenu(opener, [
+    ["gostei", "Mais disto", "linha-mais", () => app.vote(item, 1), String(way === 1)], ["naoGostei", "Menos disto", "linha-menos", () => app.vote(item, -1), String(way === -1)],
+    ["adicionar", "Seguir assunto", "linha-seguir", () => app.follow(item)], ["silenciar", "Silenciar assunto ou fonte", "linha-silenciar", () => app.mute(item)],
+    ["duvida", "Por que estou vendo isto?", "linha-por-que", () => app.why(item)]]);
 };
 
 app.toggleRead = (id) => quiet(send("TOGGLE_READ", { id }));
@@ -273,6 +329,7 @@ function drawChanges() {
     if (fields.has("snapshot")) translateFeed().catch(() => {});
     // Mudança feita em outra janela: os controles daqui acompanham.
     if (state.view === "ajustes" && outside && !hasDraft()) { drawPage(); return; }
+    if (state.view === "ajustes" && fields.has("taste") && !hasDraft("#sec-gosto")) redraw("gosto");
     if (state.view === "ajustes") { if (fields.has("health") && !page.querySelector("input:focus") && !hasDraft("#sec-fontes")) redraw("fontes"); return; }
     if (state.view === "perguntar" || page.querySelector("iframe")) return;
     if (isPage()) { drawPage(); return; }

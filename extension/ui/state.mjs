@@ -1,5 +1,6 @@
 // O que a tela sabe e como escolhe o que mostrar. Nada aqui mexe no DOM.
-import { ALL_SOURCES, clusterStoriesLocally, groupStories, isMuted } from "../sources.mjs";
+import { ALL_SOURCES, groupStories, isMuted, mentionsTerm } from "../sources.mjs";
+import { TOPICS, blend, buildTaste, topicOf } from "../gosto.mjs";
 import { STORAGE_KEYS, listReadingItems, translationOf } from "../storage.mjs";
 
 export const state = {
@@ -43,9 +44,9 @@ export const GROUPS = {
   minhas: { label: "Minhas fontes", test: (item) => item.kind === "custom" },
 };
 
-export const TOPICS = { models: "Modelos", tools: "Ferramentas", research: "Estudos", business: "Negócios", other: "Outros" };
+export { TOPICS, topicOf };
 
-export const SORTS = { relevancia: "Relevância", recentes: "Mais recentes", comentadas: "Mais comentadas" };
+export const SORTS = { relevancia: "Relevância", voce: "Para você", recentes: "Mais recentes", comentadas: "Mais comentadas" };
 
 const KINDS = { official: "Oficial", press: "Imprensa", community: "Comunidade", research: "Pesquisa", "open-source": "Código aberto", custom: "Minha fonte", reading: "Análise guardada" };
 export const kindLabel = (item) => KINDS[item.kind] || "Notícia";
@@ -95,6 +96,33 @@ export function caseOf(id) {
   return cases.byId.get(id) || [];
 }
 
+// A notícia nas duas línguas: assunto e gosto não podem depender de a tradução já ter chegado.
+export function inBoth(item) {
+  const seen = shown(item);
+  return seen.translated ? { ...item, title: `${item.title} ${seen.title}`, summary: `${item.summary || ""} ${seen.summary || ""}` } : item;
+}
+export const follows = (item, term) => mentionsTerm(inBoth(item), term);
+
+let current = {};
+export function taste() {
+  const { taste: stored, saved, settings, translations } = state.data;
+  if (current.stored !== stored || current.saved !== saved || current.settings !== settings || current.translations !== translations) {
+    current = { stored, saved, settings, translations, built: buildTaste({ ...stored, saved, follows: settings.followTerms, learn: settings.learn }) };
+  }
+  return current.built;
+}
+
+// Abrir uma notícia já ensina algo; a ordem só muda na próxima visita, senão a lista se embaralharia na leitura.
+let ordering = null;
+export const newOrder = () => { ordering = null; };
+export function byTaste(items, options) {
+  const { snapshot } = state.data;
+  if (ordering?.snapshot !== snapshot) ordering = { snapshot, taste: taste() };
+  const original = new Map(items.map((item) => [item.id, item]));
+  return blend(ordering.taste.empty ? items : items.map(inBoth), ordering.taste, options).map((item) => original.get(item.id));
+}
+export const hasTaste = () => !(ordering?.snapshot === state.data.snapshot ? ordering.taste : taste()).empty;
+
 // O nome da coleção é livre e pode ter dois-pontos: só o primeiro separa.
 const splitView = (view) => { const [kind] = view.split(":"); return [kind, view.slice(kind.length + 1)]; };
 
@@ -109,17 +137,17 @@ function viewItems(view) {
   const items = feedItems();
   if (view === "novas") return items.filter(isNew);
   if (view === "nao-lidas") return items.filter((item) => !isRead(item.id) || item.id === state.selectedId);
+  if (kind === "seguir") return items.filter((item) => follows(item, name));
   if (kind === "grupo" && GROUPS[name]) return items.filter(GROUPS[name].test);
   return items;
 }
-
-export const topicOf = (item) => clusterStoriesLocally([item])[0]?.key || "other";
 
 export function listItems() {
   let items = viewItems(state.view).filter((item) => matchesQuery(item, state.query));
   if (state.topic) items = items.filter((item) => topicOf(item) === state.topic);
   if (state.sort === "recentes") return items.sort(byDate);
   if (state.sort === "comentadas") return items.sort((a, b) => buzz(b) - buzz(a));
+  if (state.sort === "voce") return byTaste(items);
   // O segundo plano já entrega por relevância, com o limite por fonte aplicado; salvos vêm do mais recente.
   return items;
 }
@@ -133,6 +161,7 @@ export function counts() {
     salvos: Object.keys(state.data.saved).length,
     leituras: Object.values(state.data.readings).filter((reading) => reading.analysis).length,
     videos: state.data.snapshot.videos.length,
+    ...Object.fromEntries(state.data.settings.followTerms.map((term) => [`seguir:${term}`, items.filter((item) => follows(item, term)).length])),
     ...Object.fromEntries(Object.entries(GROUPS).map(([id, group]) => [`grupo:${id}`, items.filter(group.test).length])),
   };
 }
@@ -148,7 +177,7 @@ export function findItem(id) {
 export function viewLabel(view = state.view) {
   const [kind, name] = splitView(view);
   if (kind === "grupo") return GROUPS[name]?.label || VIEWS.hoje.label;
-  if (kind === "colecao") return name;
+  if (["colecao", "seguir"].includes(kind)) return name;
   return VIEWS[kind]?.label || VIEWS.hoje.label;
 }
 
@@ -157,7 +186,7 @@ export const sourceName = (id) => ALL_SOURCES.find((source) => source.id === id)
 const FIELD_BY_KEY = {
   [STORAGE_KEYS.snapshot]: "snapshot", [STORAGE_KEYS.settings]: "settings", [STORAGE_KEYS.saved]: "saved", [STORAGE_KEYS.readIds]: "readIds",
   [STORAGE_KEYS.translations]: "translations", [STORAGE_KEYS.stories]: "readings", [STORAGE_KEYS.digests]: "digests", [STORAGE_KEYS.weekLog]: "weekLog",
-  [STORAGE_KEYS.health]: "health", [STORAGE_KEYS.usage]: "usage",
+  [STORAGE_KEYS.health]: "health", [STORAGE_KEYS.usage]: "usage", [STORAGE_KEYS.taste]: "taste",
 };
 
 // Mudou no armazenamento, muda na tela, venha da coleta automática ou de outra janela.

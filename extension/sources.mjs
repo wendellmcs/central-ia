@@ -622,7 +622,7 @@ const COMPANIES = {
 };
 const COMPANY_OF = new Map(Object.entries(COMPANIES).flatMap(([company, names]) => names.split(" ").map((name) => [name, company])));
 // Palavra que aparece em qualquer notícia de IA não diz de que caso ela trata.
-const COMMON_WORDS = new Set(("para como sobre apos mais pode podem quer nova novo novas novos modelo modelos entre pela pelo esta este dados inteligencia artificial que com uma por dos das nao seu sua sem ter ser aos nas nos uso usar anos agora diz tem foi sao ela ele ias agente agentes empresa empresas "
+export const COMMON_WORDS = new Set(("para como sobre apos mais pode podem quer nova novo novas novos modelo modelos entre pela pelo esta este dados inteligencia artificial que com uma por dos das nao seu sua sem ter ser aos nas nos uso usar anos agora diz tem foi sao ela ele ias agente agentes empresa empresas "
   + "the and for are you can how why not has was its but with from that this your into will have than their what when model models intelligence agent agents using use make made says say got get out our one now show ask tell").split(" "));
 const DAY_MS = 86_400_000;
 // Afinado em 338 notícias reais de uma semana: abaixo disto começam a se juntar casos só parecidos.

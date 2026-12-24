@@ -17,6 +17,7 @@ Exige versão 123 ou mais nova do navegador. Para atualizar, troque os arquivos 
 - **Ler:** menu, lista e leitura lado a lado, texto completo quando o site permite, voz alta, vídeos do YouTube, temas claro e escuro.
 - **Achar:** busca, assuntos, ordem por relevância, data ou comentários, e filtro por origem. A mesma notícia em vários sites aparece uma vez, com todos os links.
 - **Assuntos:** notícias diferentes sobre o mesmo caso ficam ligadas, com “N no mesmo assunto” na lista e a linha do tempo na leitura. A ligação é automática, pelos títulos, e pode errar; nada é escondido da lista.
+- **Do seu jeito:** “Mais disto”, “Menos disto” e “Seguir assunto” ajustam a capa e a ordem “Para você”. Um quarto vem de fora do seu gosto, “Por que estou vendo isto?” explica cada notícia, e em Ajustes dá para ver e apagar o que foi aprendido. Tudo fica no seu navegador.
 - **Notícias antigas:** a busca e a pergunta à IA também procuram no que já saiu da lista, por 30, 90 ou 180 dias (em Ajustes, “Seus dados”).
 - **Guardar:** salvos com coleções e anotações, que continuam lá depois que a notícia sai da lista.
 - **Resumo do dia:** pronto no horário escolhido. Com o navegador fechado, é montado na próxima abertura.
@@ -55,7 +56,7 @@ Com chave, o uso automático (tradução e resumo) respeita um limite diário de
 
 - Não há conta, analytics, telemetria nem servidor do projeto.
 - Notícias, salvos, ajustes e chave ficam no armazenamento local do navegador.
-- A cópia de segurança **não** inclui a chave nem o endereço da IA. Ela inclui salvos e anotações: guarde o arquivo com cuidado.
+- A cópia de segurança **não** inclui a chave nem o endereço da IA. Ela inclui salvos, anotações e o seu gosto: guarde o arquivo com cuidado.
 - A chave é enviada só ao endereço configurado. Ela não é criptografada no navegador: use uma chave com limite de gasto.
 - Os sites das fontes recebem os pedidos de notícias e de imagens, como em uma visita comum.
 - A voz alta usa uma voz instalada no computador. Se não houver uma no idioma, o navegador pode usar uma voz da internet, que recebe o texto lido.
@@ -88,6 +89,7 @@ JavaScript puro, sem etapa de build nem dependências.
 | `background.mjs` | Coleta, alarmes, avisos e toda gravação de dados |
 | `sources.mjs` | Fontes, leitura de feeds, agrupamento, ordenação e chamada à IA |
 | `storage.mjs` | Formato, limites e migração dos dados |
+| `gosto.mjs` | O que a Central aprende com pedidos, salvos e leituras |
 | `arquivo.mjs` | Notícias antigas, no banco do navegador (IndexedDB) |
 | `dashboard.*`, `theme.js`, `ui/` | Tela |
 | `markdown.mjs` | Mostra o texto da IA sem `innerHTML` |
