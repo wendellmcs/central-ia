@@ -161,7 +161,7 @@ export async function abrirNavegador({ nome, extensao, porta }) {
     pagina.tema = (valor) => pagina.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: valor }] });
     pagina.capturar = async () => Buffer.from((await pagina.cdp("Page.captureScreenshot", { format: "png" })).data, "base64");
     // Clique de verdade, no ponto visível: pega botão coberto, escondido ou fora da tela.
-    pagina.clicar = async (seletor) => {
+    pagina.clicar = async (seletor, tentativa = 1) => {
       let motivo = "a página não respondeu";
       const ponto = await ate(async () => {
         const lido = await pagina.avaliar(`
@@ -174,11 +174,25 @@ export async function abrirNavegador({ nome, extensao, porta }) {
           if (!r.width || !r.height) return { motivo: "sem tamanho (" + medida + ")" };
           const topo = document.elementFromPoint(x, y);
           if (!topo) return { motivo: "fora da janela (" + medida + ")" };
-          return alvo.contains(topo) || topo.contains(alvo) ? { x, y } : { motivo: "coberto por " + topo.outerHTML.slice(0, 120) + " (" + medida + ")" };`);
+          const noAlvo = (no) => alvo.contains(no) || no.contains(alvo);
+          if (noAlvo(topo)) {
+            window.toqueDoTeste = null;
+            addEventListener("pointerdown", ({ target }) => { window.toqueDoTeste = { certo: noAlvo(target), onde: target.outerHTML.slice(0, 120) }; }, { capture: true, once: true });
+          }
+          return noAlvo(topo) ? { x, y } : { motivo: "coberto por " + topo.outerHTML.slice(0, 120) + " (" + medida + ")" };`);
         motivo = lido.motivo;
         return motivo ? null : lido;
       }, `clicar em ${seletor}`).catch((erro) => { throw new Error(`${erro.message}: ${motivo}`); });
       for (const type of ["mousePressed", "mouseReleased"]) await pagina.cdp("Input.dispatchMouseEvent", { type, ...ponto, button: "left", clickCount: 1 });
+      // Clique que nem chegou à página é do ambiente, e repete. O que chegou e não fez efeito é defeito, e nunca repete.
+      const toque = await pagina.avaliar("return window.toqueDoTeste").catch(() => undefined); // sem resposta: o clique trocou de página
+      if (toque === null) {
+        if (tentativa === 3) throw new Error(`o clique em ${seletor} não chegou à página em 3 tentativas`);
+        console.log(`${nome}: o clique em ${seletor} não chegou à página; repetindo`);
+        await esperar(200);
+        return pagina.clicar(seletor, tentativa + 1);
+      }
+      if (toque && !toque.certo) throw new Error(`o clique em ${seletor} caiu em ${toque.onde}`);
     };
     pagina.digitar = async (seletor, texto) => {
       await pagina.avaliar(`const c = document.querySelector(${JSON.stringify(seletor)}); c.focus(); c.select?.();`);

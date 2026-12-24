@@ -49,7 +49,11 @@ async function provar(nome) {
     const aparece = (seletor, trecho) => ate(async () => (await texto(seletor))?.includes(trecho), `"${trecho}" em ${seletor}`);
     const some = (seletor, trecho) => ate(async () => (await texto(seletor))?.includes(trecho) === false, `"${trecho}" sair de ${seletor}`);
     const guardado = (chave) => p.avaliar(`return (await chrome.storage.local.get("aiNews.${chave}"))["aiNews.${chave}"]`);
-    const ir = (view) => p.clicar(`#menu [data-view="${view}"]`);
+    // A tela anterior fica guardada e escondida: sem conferir a troca, o teste leria a tela errada.
+    const ir = async (view) => {
+      await p.clicar(`#menu [data-view="${view}"]`);
+      await ate(() => p.avaliar(`return document.querySelector('#menu [data-view="${view}"]').getAttribute("aria-current") === "page"`), `menu recebeu o clique e abriu ${view}`);
+    };
     const linhas = () => p.avaliar("return document.querySelectorAll('.linha').length");
     const ativa = () => p.avaliar("return document.querySelector('.linha.ativa')?.dataset.id");
     const abrirNoticia = async (trecho) => {
