@@ -157,7 +157,11 @@ export async function abrirNavegador({ nome, extensao, porta }) {
     const { targetId } = await enviar("Target.createTarget", { url: url || `chrome-extension://${idExtensao}/${caminho}` });
     const pagina = await anexar(targetId);
     await pagina.cdp("Page.enable");
-    pagina.tamanho = (width, height) => pagina.cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    // O navegador responde antes de a página mudar de tamanho: um clique medido nesse meio-tempo cairia no lugar antigo.
+    pagina.tamanho = async (width, height) => {
+      await pagina.cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      await ate(() => pagina.avaliar(`return innerWidth === ${width} && innerHeight === ${height}`), `janela em ${width}x${height}`);
+    };
     pagina.tema = (valor) => pagina.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: valor }] });
     pagina.capturar = async () => Buffer.from((await pagina.cdp("Page.captureScreenshot", { format: "png" })).data, "base64");
     // Clique de verdade, no ponto visível: pega botão coberto, escondido ou fora da tela.
@@ -177,7 +181,8 @@ export async function abrirNavegador({ nome, extensao, porta }) {
           const noAlvo = (no) => alvo.contains(no) || no.contains(alvo);
           if (noAlvo(topo)) {
             window.toqueDoTeste = null;
-            addEventListener("pointerdown", ({ target }) => { window.toqueDoTeste = { certo: noAlvo(target), onde: target.outerHTML.slice(0, 120) }; }, { capture: true, once: true });
+            // A Central pode ter trocado o alvo por outro igual: procura de novo. Só vale ele ou o que estava no ponto medido: o espaço vazio em volta quer dizer que a tela se moveu.
+            addEventListener("pointerdown", ({ target }) => { const atual = document.querySelector(${JSON.stringify(seletor)}); window.toqueDoTeste = { certo: target === topo || Boolean(atual?.contains(target)), onde: target.outerHTML.slice(0, 120) + " (era " + medida + ", agora " + innerWidth + "x" + innerHeight + " e o alvo em y " + Math.round(atual?.getBoundingClientRect().y) + ")" }; }, { capture: true, once: true });
           }
           return noAlvo(topo) ? { x, y } : { motivo: "coberto por " + topo.outerHTML.slice(0, 120) + " (" + medida + ")" };`);
         motivo = lido.motivo;

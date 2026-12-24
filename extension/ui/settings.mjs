@@ -93,9 +93,14 @@ const presetFor = (url) => PRESETS.find(({ id }) => id === (!url || url === OPEN
 const FREE = [["translator", "Tradução da lista e dos textos"], ["summarizer", "Pontos principais da notícia"], ["chat", "Perguntas sobre as notícias"]];
 
 export function freeAiPanel(onReady) {
-  const box = el("div.campo", {}, el("p.suave", {}, "Verificando o que este navegador oferece…"));
+  // O navegador pode levar segundos para responder: o painel já nasce do tamanho final, para não empurrar o botão de baixo na hora do clique.
+  const waiting = button("Verificando…", () => {}, { kind: "primario" });
+  waiting.disabled = true;
+  const note = () => el("small", {}, "O navegador baixa os modelos uma vez e guarda. Pode levar alguns minutos e ocupar alguns GB.");
+  const box = el("div.campo", {}, el("ul", {}, ...FREE.map(([, label]) => el("li", {}, `${label}: `, el("span.suave", {}, "verificando se o navegador oferece…")))), el("div.acoes", {}, waiting), note());
   const draw = async () => {
     const found = await Promise.all(FREE.map(async ([kind, label]) => ({ kind, label, status: await browserAvailability(kind) })));
+    if (box.offsetHeight) box.style.minHeight ||= `${box.offsetHeight}px`;
     const usable = found.filter(({ status }) => status !== "unavailable");
     if (!usable.some(({ kind }) => kind === "translator")) {
       box.replaceChildren(el("p", {}, "Este navegador não oferece a tradução grátis. Ela existe no Chrome e no Edge recentes, em computador com espaço livre. Dá para usar uma chave de IA no lugar."));
@@ -108,7 +113,7 @@ export function freeAiPanel(onReady) {
       el("div.acoes", {},
         (!on || missing.length > 0) && button(missing.length ? "Baixar e ligar" : "Ligar", (event) => turnOn(event.currentTarget, missing.map(({ kind }) => kind)), { kind: "primario", id: "ligar-gratis" }),
         on && button("Desligar", async () => { await saveNow({ browserAi: false }); draw(); }, { id: "desligar-gratis" })),
-      ...(missing.length ? [el("small", {}, "O navegador baixa os modelos uma vez e guarda. Pode levar alguns minutos e ocupar alguns GB.")] : []));
+      ...(missing.length ? [note()] : []));
   };
   // Cada download precisa nascer do mesmo clique: todos começam juntos, antes de qualquer espera.
   const turnOn = (node, kinds) => busy(node, async () => {

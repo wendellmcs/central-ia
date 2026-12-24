@@ -922,8 +922,15 @@ async function provar(nome) {
       await ir("ajustes");
       await p.clicar("#apagar-tudo");
       estado.rodada = 3;
+      // Navegador que demora a dizer o que oferece: o painel da IA grátis não pode empurrar o "Começar" depois.
+      const { identifier } = await p.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `Object.defineProperty(globalThis, "Translator", { configurable: true, value: { availability: () => new Promise((pronto) => setTimeout(pronto, 700, "downloadable")) } })` });
       await p.clicar("#confirmar-apagar");
       await aparece("#dialogo", "Bem-vindo");
+      await p.cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      const topo = () => p.avaliar(`return Math.round(document.querySelector("#comecar").getBoundingClientRect().top)`);
+      const antes = await topo();
+      await ate(() => p.avaliar(`return Boolean(document.querySelector("#ligar-gratis"))`), "IA grátis oferecida");
+      assert.equal(await topo(), antes, "o botão Começar não muda de lugar");
       await p.clicar("#comecar");
       await aparece("#pagina", "rodada 3");
       await ir("hoje");
