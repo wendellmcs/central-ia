@@ -162,14 +162,22 @@ export async function abrirNavegador({ nome, extensao, porta }) {
     pagina.capturar = async () => Buffer.from((await pagina.cdp("Page.captureScreenshot", { format: "png" })).data, "base64");
     // Clique de verdade, no ponto visível: pega botão coberto, escondido ou fora da tela.
     pagina.clicar = async (seletor) => {
-      const ponto = await ate(() => pagina.avaliar(`
-        const alvo = document.querySelector(${JSON.stringify(seletor)});
-        if (!alvo || alvo.disabled) return null;
-        alvo.scrollIntoView({ block: "center", behavior: "instant" });
-        const r = alvo.getBoundingClientRect();
-        if (!r.width || !r.height) return null;
-        const x = r.x + r.width / 2, y = r.y + r.height / 2, topo = document.elementFromPoint(x, y);
-        return topo && (alvo.contains(topo) || topo.contains(alvo)) ? { x, y } : null;`), `clicar em ${seletor}`);
+      let motivo = "a página não respondeu";
+      const ponto = await ate(async () => {
+        const lido = await pagina.avaliar(`
+          const alvo = document.querySelector(${JSON.stringify(seletor)});
+          if (!alvo) return { motivo: "não existe na tela" };
+          if (alvo.disabled) return { motivo: "está desativado" };
+          alvo.scrollIntoView({ block: "center", behavior: "instant" });
+          const r = alvo.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+          const medida = [r.x, r.y, r.width, r.height].map(Math.round).join(", ") + " em " + innerWidth + "x" + innerHeight;
+          if (!r.width || !r.height) return { motivo: "sem tamanho (" + medida + ")" };
+          const topo = document.elementFromPoint(x, y);
+          if (!topo) return { motivo: "fora da janela (" + medida + ")" };
+          return alvo.contains(topo) || topo.contains(alvo) ? { x, y } : { motivo: "coberto por " + topo.outerHTML.slice(0, 120) + " (" + medida + ")" };`);
+        motivo = lido.motivo;
+        return motivo ? null : lido;
+      }, `clicar em ${seletor}`).catch((erro) => { throw new Error(`${erro.message}: ${motivo}`); });
       for (const type of ["mousePressed", "mouseReleased"]) await pagina.cdp("Input.dispatchMouseEvent", { type, ...ponto, button: "left", clickCount: 1 });
     };
     pagina.digitar = async (seletor, texto) => {
