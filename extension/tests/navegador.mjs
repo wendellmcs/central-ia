@@ -498,6 +498,15 @@ async function provar(nome) {
       await p.avaliar(`document.querySelector("#ia-endereco").value = "https://ia.teste/v1"; document.querySelector("#ia-chave").value = "k"; document.querySelector("#ia-modelo").value = ""; window.buscaReal = window.fetch; window.fetch = async () => new Response('{"error":"x"}', { status: 402 })`);
       try { await p.clicar("#ia-conectar"); await aparece("#ia-situacao", "erro 402"); } finally { await p.avaliar("window.fetch = window.buscaReal"); }
     });
+    await caso("serviço que demora para listar os modelos diz que demorou", async () => {
+      await p.avaliar(`document.querySelector("#ia-endereco").value = "https://ia.teste/v1"; document.querySelector("#ia-chave").value = "k"; document.querySelector("#ia-modelo").value = ""; window.buscaReal = window.fetch; window.fetch = async () => ({ ok: true, status: 200, json: async () => { throw new DOMException("tempo", "TimeoutError"); } })`);
+      try { await p.clicar("#ia-conectar"); await aparece("#ia-situacao", "demorou demais"); } finally { await p.avaliar("window.fetch = window.buscaReal"); }
+    });
+    await caso("voz: idioma reconhecido pelo texto na fonte da pessoa, e inglês quando não dá para saber", async () => {
+      const idiomas = await p.avaliar(`const { trackOf } = await import(chrome.runtime.getURL("ui/reader.mjs")); const real = chrome.i18n.detectLanguage; const ler = async (resposta, kind) => { chrome.i18n.detectLanguage = async () => resposta; return (await trackOf({ id: "voz-" + kind, kind, lang: "en", title: "Titre", summary: "Texte", source: "Blog" })).lang; };
+        try { return [await ler({ languages: [{ language: "fr" }] }, "custom"), await ler({ languages: [{ language: "und" }] }, "custom"), await ler({ languages: [] }, "custom"), await ler({ languages: [{ language: "fr" }] }, "press")]; } finally { chrome.i18n.detectLanguage = real; }`);
+      assert.deepEqual(idiomas, ["fr", "en-US", "en-US", "en-US"]);
+    });
     await caso("silenciar palavra tira da lista", async () => {
       await p.digitar("#novo-mutedTerms", "Bedrock");
       await p.tecla("Enter");
@@ -782,6 +791,12 @@ async function provar(nome) {
       assert.deepEqual(await arquivo(`const abrir = IDBFactory.prototype.open; IDBFactory.prototype.open = () => { throw new DOMException("quebrado", "UnknownError") };
         try { await banco.clearArchive(); } finally { IDBFactory.prototype.open = abrir; } return (await indexedDB.databases()).map((b) => b.name)`), []);
       await arquivo(`await banco.archiveNews([{ id: "limite", title: "Guardada há dez dias", url: "https://exemplo.dev/d", publishedAt: new Date(Date.now() - 10 * 864e5).toISOString() }])`);
+    });
+    await caso("ajustes: o que chega depois não tira o botão de baixo do clique", async () => {
+      await ir("capa");
+      await ir("ajustes");
+      const desvio = await p.avaliar(`const b = document.querySelector("#apagar-tudo"); b.scrollIntoView({ block: "center" }); const antes = b.getBoundingClientRect().top, vazio = !document.querySelector("#antigas-total").textContent; await new Promise((r) => setTimeout(r, 600)); return [vazio, Math.round(b.getBoundingClientRect().top - antes)]`);
+      assert.deepEqual(desvio, [false, 0]);
     });
     await caso("apagar tudo e voltar a funcionar (defeito 2)", async () => {
       await ir("ajustes");

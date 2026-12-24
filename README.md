@@ -2,10 +2,18 @@
 
 Notícias de inteligência artificial do Brasil e do mundo em um só lugar, em português.
 
+![Capa da Central IA, com notícias inventadas: manchete com imagem, o dia em 1 minuto e o menu à esquerda](docs/capa.jpg)
+
 São duas ferramentas independentes, sem conta, sem rastreamento e sem dependências para instalar:
 
-- **Extensão para Chrome e Edge** (Windows e Mac): capa de jornal e leitor em três colunas, com 28 fontes, resumo do dia, vídeos, favoritos e IA opcional. Veja [extension/README.md](extension/README.md).
+- **Extensão para Chrome e Edge** (Windows e Mac): capa de jornal, leitor em três colunas, 28 fontes, busca em notícias antigas, leitura em voz alta, marca-texto, resumo do dia e IA opcional. Veja [extension/README.md](extension/README.md).
 - **Comando de terminal**: um briefing rápido, descrito abaixo.
+
+| Leitura | Tema escuro |
+|---|---|
+| ![Lista de notícias inventadas à esquerda e a leitura à direita, com os pontos principais](docs/leitura.jpg) | ![A mesma capa no tema escuro](docs/capa-escura.jpg) |
+
+As notícias das imagens são inventadas.
 
 ## Instalar a extensão
 
@@ -75,6 +83,8 @@ git config core.hooksPath .githooks      # barra commit com chave ou dado pessoa
 | `index.mjs`, `fontes.mjs`, `ia.mjs` | Comando de terminal |
 | `news`, `news.cmd` | Atalhos para Mac/Linux e Windows |
 | `extension/` | Extensão |
+| `.github/workflows/` | Os mesmos testes em Windows e Mac a cada envio |
+| `docs/` | Imagens deste arquivo |
 | `.githooks/` | Verificação de privacidade antes de cada commit |
 
 ## Licença

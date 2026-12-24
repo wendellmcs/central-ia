@@ -1,0 +1,29 @@
+# Testes rápidos e de tela, com fontes simuladas, em Windows e Mac. Só lê o código e não usa segredo nenhum.
+name: Testes
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  testes:
+    strategy:
+      fail-fast: false
+      matrix:
+        sistema: [windows-latest, macos-latest]
+        navegador: [chrome, edge]
+    runs-on: ${{ matrix.sistema }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Testes rápidos
+        run: node --test "extension/tests/*.test.mjs"
+      - name: Testes de tela
+        run: node extension/tests/navegador.mjs ${{ matrix.navegador }}

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Central IA: notícias de inteligência artificial",
   "short_name": "Central IA",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Notícias de IA do Brasil e do mundo em um só lugar, em português, com resumo do dia. Sem conta e sem rastreamento.",
   "minimum_chrome_version": "123",
   "icons": {

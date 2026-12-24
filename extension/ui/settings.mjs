@@ -406,7 +406,7 @@ function confirmErase() {
 }
 
 function archivePanel() {
-  const total = el("p.ajuda", { id: "antigas-total", role: "status" });
+  const total = el("p.ajuda", { id: "antigas-total", role: "status" }, "Contando as notícias antigas guardadas…");
   const count = () => archiveSize().then(({ count: kept, bytes }) => { total.textContent = `${plural(kept, "notícia antiga guardada", "notícias antigas guardadas")}${bytes ? `, em cerca de ${formatNumber(Math.max(0.1, Math.round(bytes / 1e5) / 10))} MB` : ""}. A busca procura nelas também.`; }, () => { total.textContent = "O navegador não deixou consultar as notícias antigas."; });
   count();
   const field = select("archiveDays", "Guardar notícias para a busca por", [[30, "30 dias"], [90, "90 dias"], [180, "180 dias"]]);

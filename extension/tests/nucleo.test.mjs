@@ -1,5 +1,7 @@
 // Os defeitos da versão 0.1 que moram no núcleo e as regras de coleta, fila e resumo.
 // Os que só aparecem na tela estão em navegador.mjs, com o mesmo número.
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SOURCE_IDS, askAi, buildChatUrl, clusterStoriesLocally, collectNews, dedupeAndMerge, fetchText, groupStories, isAboutAi, looksPortuguese, makeItemForTest, matchVideosToStories, matchWatchTerms, isMuted, pickHighlights, rankItems } from "../sources.mjs";
@@ -532,6 +534,26 @@ test("apagar tudo com o alarme defeituoso ainda confirma que apagou", async () =
   chrome.alarms.get = async () => { throw new Error("alarm failure"); };
   assert.deepEqual(await nav.send({ type: "CLEAR_LOCAL_DATA" }), { cleared: true });
   assert.equal(nav.store.size, 0);
+  nav.close();
+});
+
+test("terminal: sem notícias, sugere o dobro do período sem passar do limite", async () => {
+  const answers = `globalThis.fetch = async (url) => new Response(/algolia/.test(url) ? '{"hits":[]}' : /lobste/.test(url) ? '[]' : /github/.test(url) ? '{"items":[]}' : /arxiv/.test(url) ? '<feed></feed>' : '<rss><channel></channel></rss>')`;
+  const run = (hours) => spawnSync(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(answers)}`, fileURLToPath(new URL("../../index.mjs", import.meta.url)), "--sem-ia", "--horas", String(hours)], { encoding: "utf8" }).stdout;
+  assert.match(run(24), /Tente --horas 48\./);
+  assert.match(run(8000), /Tente --horas 8760\./);
+  assert.doesNotMatch(run(8760), /Tente --horas/);
+});
+
+test("dados da versão 1.0 seguem inteiros na 2.0: chave, ajustes, salvos, análises e lidas", async () => {
+  const old = { endpointUrl: "https://api.openai.com/v1", apiKey: "k", model: "gpt-6-luna", hours: 72, theme: "dark", browserAi: true, digestTime: "07:30", mutedTerms: ["cripto"], enabledFeeds: ["openai"], knownSources: SOURCE_IDS, onboarded: true };
+  const item = story("Guardada na 1.0");
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: old, [STORAGE_KEYS.saved]: { [item.id]: { item, savedAt: "2026-12-01T10:00:00.000Z", note: "minha nota", collection: "Trabalho" } }, [STORAGE_KEYS.stories]: { [`${item.id}|pt-BR`]: { title: "", summary: "", analysis: "## Minha", at: "2026-12-01T10:00:00.000Z" } }, [STORAGE_KEYS.readIds]: [item.id] } });
+  const settings = await getSettings(SOURCE_IDS);
+  for (const [key, value] of Object.entries(old)) assert.deepEqual(settings[key], value, key);
+  assert.deepEqual([settings.startView, settings.archiveDays, settings.learn, settings.prepare, settings.voiceRate], ["capa", 90, true, "tudo", 1]);
+  const state = await nav.send({ type: "GET_STATE" });
+  assert.deepEqual([state.saved[item.id].note, state.saved[item.id].collection, state.readIds, state.readings[`${item.id}|pt-BR`].analysis], ["minha nota", "Trabalho", [item.id], "## Minha"]);
   nav.close();
 });
 
