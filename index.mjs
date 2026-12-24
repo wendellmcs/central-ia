@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { coletar } from "./fontes.mjs";
-import { resumir } from "./ia.mjs";
+import { lerConfig, resumir } from "./ia.mjs";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,7 @@ ${C.neg}ai-news${C.reset} — briefing de IA sob demanda
 
   -h, --horas N      janela de coleta (padrão: 24)
   -l, --limite N     quantos itens crus mostrar (padrão: 15)
-  -m, --modelo ID    modelo do serviço (padrão: qwen/qwen3.8-max:free)
+  -m, --modelo ID    modelo de IA (padrão: gpt-6-luna)
   -s, --salvar       grava em ./briefings/AAAA-MM-DD.md (sem IA, AAAA-MM-DD-lista.md)
       --sem-ia       só a lista crua, sem chamar modelo
       --cru          mostra a lista crua além do briefing
@@ -105,7 +105,7 @@ function imprimirCrus(itens, limite) {
 }
 
 const o = args();
-const chave = process.env.XKIRO_KEY;
+const ia = lerConfig();
 
 console.log(`\n${C.dim}coletando as últimas ${o.horas}h...${C.reset}`);
 const t0 = Date.now();
@@ -138,9 +138,9 @@ function soLista() {
 // `process.exit()` sem número respeita o código que `salvar` deixou.
 if (o.semIa) { soLista(); process.exit(); }
 
-if (!chave) {
-  console.log(`\n${C.amarelo}XKIRO_KEY não definida — mostrando só a lista crua.${C.reset}`);
-  const comando = process.platform === "win32" ? '$env:XKIRO_KEY = "sua-chave"' : 'export XKIRO_KEY="sua-chave"';
+if (!ia.pronta) {
+  console.log(`\n${C.amarelo}IA_CHAVE não definida — mostrando só a lista crua.${C.reset}`);
+  const comando = process.platform === "win32" ? '$env:IA_CHAVE = "sua-chave"' : 'export IA_CHAVE="sua-chave"';
   console.log(`${C.dim}Defina com:  ${comando}${C.reset}`);
   soLista();
   process.exit();
@@ -149,7 +149,7 @@ if (!chave) {
 console.log(`${C.dim}resumindo...${C.reset}`);
 try {
   const t1 = Date.now();
-  const { texto, uso, modelo } = await resumir(itens, { modelo: o.modelo || undefined, chave });
+  const { texto, uso, modelo } = await resumir(itens, { ...ia, modelo: o.modelo || ia.modelo });
   const dt2 = ((Date.now() - t1) / 1000).toFixed(1);
 
   console.log(`\n${C.neg}${C.magenta}━━━━━━━━━━━━ BRIEFING ━━━━━━━━━━━━${C.reset}\n`);

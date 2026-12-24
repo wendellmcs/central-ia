@@ -544,3 +544,43 @@ test("apoio: estouro do prazo não esconde o último valor visto", async () => {
   let turn = 0;
   await assert.rejects(ate(() => (turn++ ? new Promise(() => {}) : null), "botão", 300), /último: null/);
 });
+
+test("OpenAI: usa o limite novo, com folga para o modelo pensar, e aprende o que o modelo recusa", async () => {
+  const real = globalThis.fetch, bodies = [];
+  globalThis.fetch = async (_url, { body }) => {
+    const sent = JSON.parse(body); bodies.push(sent);
+    for (const refused of ["temperature", "reasoning_effort"]) if (sent.model === "antigo" && refused in sent) return new Response(JSON.stringify({ error: { message: `Unsupported: ${refused}` } }), { status: 400 });
+    return Response.json(chat("ok"));
+  };
+  const ask = (model) => askAi({ settings: { endpointUrl: "https://api.openai.com/v1", apiKey: "k", model }, prompt: "oi", maxTokens: 400 });
+  try {
+    await ask("gpt-6-luna");
+    assert.equal(bodies.length, 1);
+    assert.ok(!("max_tokens" in bodies[0]));
+    assert.equal(bodies[0].max_completion_tokens, 1600);
+    assert.equal(bodies[0].reasoning_effort, "low");
+    await ask("antigo");
+    assert.equal(bodies.at(-1).max_completion_tokens, 400);
+  } finally { globalThis.fetch = real; }
+});
+
+test("terminal: OpenAI é o padrão, e endereço, modelo e chave são trocáveis", async () => {
+  const real = globalThis.fetch, asked = [];
+  globalThis.fetch = async (url, { headers, body }) => { asked.push({ url, headers, body: JSON.parse(body) }); return Response.json(chat("Briefing")); };
+  const items = [{ fonte: "F", titulo: "T", pontos: 1, url: "https://exemplo.com" }];
+  try {
+    const { resumir, lerConfig } = await import("../../ia.mjs");
+    assert.equal(lerConfig({}).pronta, false);
+    assert.equal(lerConfig({ IA_ENDERECO: "http://localhost:1234/v1", IA_MODELO: "m" }).pronta, true, "IA local não pede chave");
+    assert.equal((await resumir(items, lerConfig({ IA_CHAVE: "k" }))).texto, "Briefing");
+    assert.equal(asked[0].url, "https://api.openai.com/v1/chat/completions");
+    assert.equal(asked[0].body.model, "gpt-6-luna");
+    assert.match(asked[0].body.messages[0].content, /O que importa hoje/);
+    await resumir(items, lerConfig({ IA_CHAVE: "k", IA_ENDERECO: "https://ia.teste/v1", IA_MODELO: "outro" }));
+    assert.equal(asked[1].url, "https://ia.teste/v1/chat/completions");
+    assert.equal(asked[1].body.model, "outro");
+    await assert.rejects(resumir(items, lerConfig({ IA_CHAVE: "k", IA_ENDERECO: "http://ia.teste/v1", IA_MODELO: "m" })), /https/);
+    await assert.rejects(resumir(items, lerConfig({ IA_CHAVE: "k", IA_ENDERECO: "https://ia.teste/v1" })), /IA_MODELO/);
+    assert.equal(asked.length, 2, "a chave não viaja aberta");
+  } finally { globalThis.fetch = real; }
+});

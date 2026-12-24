@@ -31,25 +31,25 @@ Precisa do Node 18 ou mais novo.
 | `--limite N`, `-l N` | Quantos itens mostrar na lista (padrão 15) |
 | `--sem-ia` | Só a lista, sem chamar IA |
 | `--cru` | Mostra a lista junto com o briefing |
-| `--modelo ID`, `-m ID` | Modelo de IA (padrão `qwen/qwen3.8-max:free`) |
+| `--modelo ID`, `-m ID` | Modelo de IA (padrão `gpt-6-luna`) |
 | `--salvar`, `-s` | Grava em `briefings/AAAA-MM-DD.md`; sem IA, em `AAAA-MM-DD-lista.md` |
 | `--ajuda` | Mostra a ajuda |
 
 ### Briefing com IA
 
-O briefing usa um serviço compatível com a API da OpenAI (por padrão, o [xKiro](https://xkiro.com)). Crie a chave na sua conta nesse serviço e defina-a no terminal:
+O briefing usa a OpenAI, que cobra pelo uso. [Crie a chave](https://platform.openai.com/api-keys) e defina-a no terminal:
 
 ```sh
-export XKIRO_KEY="sua-chave"
+export IA_CHAVE="sua-chave"
 ```
 
 ```powershell
-$env:XKIRO_KEY = "sua-chave"
+$env:IA_CHAVE = "sua-chave"
 ```
 
-Assim ela vale até você fechar o terminal. Para não repetir, ponha a linha do `export` em `~/.zshrc` (Mac) ou `~/.bashrc` (Linux com bash); no Windows, use `setx XKIRO_KEY "sua-chave"` e abra outro terminal. A chave fica em texto puro no seu computador: nunca a coloque em um arquivo deste projeto.
+Assim ela vale até você fechar o terminal. Para não repetir, ponha a linha do `export` em `~/.zshrc` (Mac) ou `~/.bashrc` (Linux com bash); no Windows, use `setx IA_CHAVE "sua-chave"` e abra outro terminal. A chave fica em texto puro no seu computador: nunca a coloque em um arquivo deste projeto.
 
-Sem a chave, o comando mostra a lista e avisa. `XKIRO_MODEL` troca o modelo e `XKIRO_BASE_URL` troca o serviço.
+Sem a chave, o comando mostra a lista e avisa. `IA_MODELO` troca o modelo. Para usar outro serviço no formato da OpenAI, ou uma IA no seu computador, defina o endereço em `IA_ENDERECO` e o modelo em `IA_MODELO`.
 
 ### Fontes do terminal
 

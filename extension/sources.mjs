@@ -628,7 +628,7 @@ export async function collectNews({ hours = 48, query = "", enabledFeeds = SOURC
 
 const LOCAL_HOST = /^(localhost|127(?:\.\d+){3}|\[::1\]|10(?:\.\d+){3}|192\.168(?:\.\d+){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d+){2}|[\w-]+\.local)$/i;
 
-// Ollama e parecidos rodam na máquina ou na rede de casa: sem chave e sem https.
+// IA local roda na máquina ou na rede de casa: sem chave e sem https.
 export function isLocalEndpoint(endpoint = "") {
   return LOCAL_HOST.test(safeHttpUrl(endpoint)?.hostname || "");
 }
@@ -665,16 +665,19 @@ const API_STATUS = {
 };
 
 function apiError(status, endpoint) {
-  if (status === 403 && isLocalEndpoint(endpoint)) return new Error("A IA local recusou a extensão. Em Ajustes, escolha Ollama e siga a instrução que aparece.");
+  if (status === 403 && isLocalEndpoint(endpoint)) return new Error("A IA local recusou a extensão. Em Ajustes, escolha “IA no seu computador” e siga a instrução que aparece.");
   const reason = API_STATUS[status] || (status >= 500 ? "o provedor está com problema. Tente daqui a pouco." : "não foi possível concluir o pedido.");
   return new Error(`Erro ${status}: ${reason}`);
 }
 
+export const OPENAI = { url: "https://api.openai.com/v1", model: "gpt-6-luna" };
+
 // Modelos novos trocaram max_tokens por max_completion_tokens e alguns recusam
 // temperature. O que cada modelo recusou fica lembrado para não errar duas vezes.
+// Quem usa o limite novo costuma pensar antes de responder, e isso conta no limite: daí a folga.
 const modelQuirks = new Map();
 
-export async function askAi({ settings, prompt, signal, maxTokens = 2600, timeoutMs = 60_000 }) {
+export async function askAi({ settings, prompt, system = "Você é um editor técnico de notícias de IA. Nunca fabrique links, números ou atribuições.", signal, maxTokens = 2600, timeoutMs = 60_000 }) {
   const url = buildChatUrl(settings.endpointUrl);
   if (!settings.apiKey && !isLocalEndpoint(url)) throw new Error("Falta a chave da IA. Adicione em Ajustes; ela fica só neste navegador.");
   if (!settings.model) throw new Error("Falta escolher o modelo da IA em Ajustes.");
@@ -685,7 +688,8 @@ export async function askAi({ settings, prompt, signal, maxTokens = 2600, timeou
   const quirkKey = `${url}|${settings.model}`;
   try {
     for (let attempt = 0; ; attempt += 1) {
-      const quirks = modelQuirks.get(quirkKey) || {};
+      const quirks = modelQuirks.get(quirkKey) || { newLimit: url.startsWith(`${OPENAI.url}/`) };
+      const thinks = quirks.newLimit && !quirks.noEffort;
       const response = await fetch(url, {
         method: "POST",
         credentials: "omit",
@@ -693,19 +697,21 @@ export async function askAi({ settings, prompt, signal, maxTokens = 2600, timeou
         headers: { ...(settings.apiKey ? { authorization: `Bearer ${settings.apiKey}` } : {}), "content-type": "application/json" },
         body: JSON.stringify({
           model: settings.model,
-          [quirks.newLimit ? "max_completion_tokens" : "max_tokens"]: maxTokens,
+          [quirks.newLimit ? "max_completion_tokens" : "max_tokens"]: thinks ? maxTokens * 4 : maxTokens,
+          ...(thinks ? { reasoning_effort: "low" } : {}),
           ...(quirks.noTemperature ? {} : { temperature: 0.2 }),
           messages: [
-            { role: "system", content: "Você é um editor técnico de notícias de IA. Nunca fabrique links, números ou atribuições." },
+            { role: "system", content: system },
             { role: "user", content: prompt },
           ],
         }),
         signal: controller.signal,
       });
       const text = await response.text();
-      if (response.status === 400 && attempt < 2) {
+      if (response.status === 400 && attempt < 3) {
         const learned = { ...quirks };
-        if (/max_completion_tokens|max_tokens/.test(text)) learned.newLimit = true;
+        if (/max_completion_tokens|max_tokens/.test(text)) { if (quirks.newLimit) learned.noEffort = true; learned.newLimit = true; }
+        if (/reasoning_effort/.test(text)) learned.noEffort = true;
         if (/temperature/.test(text)) learned.noTemperature = true;
         if (JSON.stringify(learned) !== JSON.stringify(quirks)) { modelQuirks.set(quirkKey, learned); continue; }
       }

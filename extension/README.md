@@ -42,7 +42,7 @@ No Mac, `Alt` é a tecla `Option`. Os dois últimos podem ser trocados em `chrom
 |---|---|---|
 | Sem IA | Nada | Não sai do computador |
 | Grátis, do navegador | Navegador e computador compatíveis; baixa um modelo na primeira vez | Não sai do computador |
-| Com a sua chave | Conta em um serviço compatível com a API da OpenAI, ou o Ollama local | Título, resumo, perguntas e o texto das matérias que você mandar traduzir ou analisar vão para o serviço que você escolher |
+| Com a sua chave | Conta na OpenAI, em outro serviço no mesmo formato, ou uma IA no seu computador | Título, resumo, perguntas e o texto das matérias que você mandar traduzir ou analisar vão para o serviço que você escolher |
 
 A disponibilidade da IA do navegador varia por versão e por computador. **Ajustes > Inteligência artificial** mostra o que funciona no seu.
 

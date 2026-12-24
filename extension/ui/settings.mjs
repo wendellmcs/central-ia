@@ -1,5 +1,5 @@
 // Ajustes: cada mudança é gravada na hora. Só a conexão com a IA tem botão, porque precisa ser testada.
-import { ALL_SOURCES, SOURCE_IDS, askAi, buildChatUrl, canonicalUrl, failureText, isLocalEndpoint } from "../sources.mjs";
+import { ALL_SOURCES, OPENAI, SOURCE_IDS, askAi, buildChatUrl, canonicalUrl, failureText, isLocalEndpoint } from "../sources.mjs";
 import { buildBackup, estimatePeriodCost, getSettings } from "../storage.mjs";
 import { browserAvailability, browserSession, hasOwnAi, translateFeed } from "./ai.mjs";
 import { fileName, fromOpml, toMarkdown, toOpml } from "./files.mjs";
@@ -75,15 +75,12 @@ export function goTo(id) {
 }
 
 // ---- IA ----
-export const PRESETS = [
-  { id: "openai", name: "OpenAI", url: "https://api.openai.com/v1", keys: "https://platform.openai.com/api-keys" },
-  { id: "openrouter", name: "OpenRouter", url: "https://openrouter.ai/api/v1", keys: "https://openrouter.ai/keys" },
-  { id: "gemini", name: "Google Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai", keys: "https://aistudio.google.com/apikey" },
-  { id: "groq", name: "Groq", url: "https://api.groq.com/openai/v1", keys: "https://console.groq.com/keys" },
-  { id: "mistral", name: "Mistral", url: "https://api.mistral.ai/v1", keys: "https://console.mistral.ai/api-keys" },
-  { id: "deepseek", name: "DeepSeek", url: "https://api.deepseek.com/v1", keys: "https://platform.deepseek.com/api_keys" },
-  { id: "ollama", name: "Ollama (no seu computador)", url: "http://localhost:11434/v1", keys: "" },
+const PRESETS = [
+  { id: "openai", name: "OpenAI", ...OPENAI },
+  { id: "outro", name: "Outro serviço compatível", url: "", model: "" },
+  { id: "local", name: "IA no seu computador", url: "http://localhost:11434/v1", model: "" },
 ];
+const presetFor = (url) => PRESETS.find(({ id }) => id === (!url || url === OPENAI.url ? "openai" : isLocalEndpoint(url) ? "local" : "outro"));
 
 const FREE = [["translator", "Tradução da lista e dos textos"], ["summarizer", "Pontos principais da notícia"], ["chat", "Perguntas sobre as notícias"]];
 
@@ -137,10 +134,10 @@ async function connect(form, status) {
   const local = isLocalEndpoint(endpointUrl);
   const allowed = await chrome.permissions.request({ origins: [`${originOf(endpointUrl)}/*`] });
   if (!allowed) { status("Sem a autorização do navegador não dá para falar com esta IA.", true); return; }
-  // Trocar de empresa não pode levar a chave antiga para a nova.
+  // Trocar de serviço não pode levar a chave antiga para a nova.
   const current = await getSettings(SOURCE_IDS);
   const apiKey = typed || (originOf(current.endpointUrl) === originOf(endpointUrl) ? current.apiKey : "");
-  if (!apiKey && !local) { status("Cole a chave desta empresa.", true); form.key.focus(); return; }
+  if (!apiKey && !local) { status("Cole a chave deste serviço.", true); form.key.focus(); return; }
   status("Buscando os modelos…");
   const { names, problem, refused } = await listModels(endpointUrl, apiKey);
   form.models.replaceChildren(...names.map((name) => el("option", { value: name })));
@@ -157,20 +154,20 @@ async function connect(form, status) {
   toast(`Conectado: ${model}`);
 }
 
-function ollamaCommand() {
-  const origin = `"chrome-extension://${chrome.runtime.id}"`;
-  if (/Win/.test(navigator.userAgent)) return `setx OLLAMA_ORIGINS ${origin}`;
-  return /Mac/.test(navigator.userAgent) ? `launchctl setenv OLLAMA_ORIGINS ${origin}` : `OLLAMA_ORIGINS=${origin} ollama serve`;
-}
+const PRESET_HELP = {
+  openai: () => ["Crie a chave em ", link("https://platform.openai.com/api-keys", "platform.openai.com"), ". O uso é cobrado pela OpenAI."],
+  outro: () => ["Qualquer serviço que aceite o formato da OpenAI. Copie o endereço, a chave e o nome do modelo da sua conta nele."],
+  local: () => ["Em geral não precisa de chave. Confira no seu programa de IA o número da porta e libere nele o acesso (CORS) para ", el("code", {}, `chrome-extension://${chrome.runtime.id}`)],
+};
 
 async function listModels(endpointUrl, apiKey) {
   let response;
   try {
     response = await fetch(`${endpointUrl.replace(/\/+$/, "").replace(/\/chat\/completions$/, "")}/models`, { credentials: "omit", headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {}, signal: AbortSignal.timeout(15_000) });
   } catch {
-    return { names: [], problem: isLocalEndpoint(endpointUrl) ? "O serviço não respondeu. Confira se ele está aberto e liberado para esta extensão." : "Não foi possível falar com esta empresa. Confira o endereço e a sua conexão." };
+    return { names: [], problem: isLocalEndpoint(endpointUrl) ? "O serviço não respondeu. Confira se ele está aberto e liberado para esta extensão." : "Não foi possível falar com este serviço. Confira o endereço e a sua conexão." };
   }
-  if ([401, 403].includes(response.status)) return { names: [], refused: true, problem: apiKey ? "Esta empresa recusou a chave. Confira se ela foi copiada inteira." : "O serviço recusou a conexão. Confira se ele pede chave ou se precisa ser liberado para esta extensão." };
+  if ([401, 403].includes(response.status)) return { names: [], refused: true, problem: apiKey ? "O serviço recusou a chave. Confira se ela foi copiada inteira." : "O serviço recusou a conexão. Confira se ele pede chave ou se precisa ser liberado para esta extensão." };
   // Há serviço sem lista de modelos: aí basta escrever o nome.
   if ([404, 405].includes(response.status)) return { names: [] };
   if (!response.ok) return { names: [], problem: `O serviço ${failureText(new Error(`HTTP ${response.status}`))}. ${response.status === 429 || response.status >= 500 ? "Tente de novo mais tarde." : "Confira o endereço, a chave e a sua conta."}` };
@@ -182,16 +179,16 @@ async function listModels(endpointUrl, apiKey) {
 
 function aiSection() {
   const now = settings();
-  const chosen = PRESETS.find((preset) => preset.url === now.endpointUrl);
+  const chosen = presetFor(now.endpointUrl);
   const form = {};
   const line = el("p", { role: "status", id: "ia-situacao" }, hasOwnAi() ? el("span.ok", {}, `Conectada: ${now.model}`) : "");
   const status = (text, failed = false) => line.replaceChildren(el(`span${failed ? ".falha" : ".suave"}`, {}, text));
   const help = el("small");
-  const explain = (preset) => help.replaceChildren(...(preset?.id === "ollama" ? ["Não precisa de chave. Para o Ollama aceitar esta extensão, feche o Ollama ", /Win|Mac/.test(navigator.userAgent) ? "e, no terminal, rode o comando a seguir. Depois abra o Ollama de novo: " : "e abra-o pelo terminal com o comando a seguir, deixando o terminal aberto: ", el("code", {}, ollamaCommand())] : preset ? ["Crie a chave em ", link(preset.keys, new URL(preset.keys).hostname), ". O uso é cobrado por essa empresa."] : ["Qualquer serviço compatível com o formato da OpenAI."]));
-  form.url = el("input", { type: "url", id: "ia-endereco", value: now.endpointUrl, placeholder: "https://…/v1", autocomplete: "off", spellcheck: false });
+  const explain = (preset) => help.replaceChildren(...PRESET_HELP[preset.id]());
+  form.url = el("input", { type: "url", id: "ia-endereco", value: now.endpointUrl || chosen.url, placeholder: "https://…/v1", autocomplete: "off", spellcheck: false });
   form.key = el("input", { type: "password", id: "ia-chave", placeholder: now.hasKey ? "Chave guardada. Digite para trocar." : "Cole a chave aqui", autocomplete: "off", spellcheck: false });
   form.models = el("datalist", { id: "ia-modelos" });
-  form.model = el("input", { type: "text", id: "ia-modelo", value: now.model, list: "ia-modelos", placeholder: "Conecte para ver a lista", autocomplete: "off", spellcheck: false });
+  form.model = el("input", { type: "text", id: "ia-modelo", value: now.endpointUrl ? now.model : chosen.model, list: "ia-modelos", placeholder: "Conecte para ver a lista", autocomplete: "off", spellcheck: false });
   explain(chosen);
   const cost = estimatePeriodCost(state.data.usage, now);
   const tokens = state.data.usage.reduce((sum, entry) => sum + (entry.totalTokens || entry.promptTokens + entry.completionTokens), 0);
@@ -201,9 +198,9 @@ function aiSection() {
     el("p.ajuda", {}, "Roda no seu computador. Nada do que você lê sai daqui."),
     freeAiPanel(),
     el("h3", {}, "Com a sua chave"),
-    el("p.ajuda", {}, "Respostas melhores. O título e o resumo das notícias, o texto das matérias que você mandar traduzir ou analisar e as suas perguntas vão para a empresa que você escolher. A chave fica só neste navegador."),
-    el("label.campo", {}, el("span", {}, "Empresa"), el("select", { id: "ia-empresa", onchange: (event) => { const preset = PRESETS.find(({ id }) => id === event.target.value); form.url.value = preset?.url || ""; form.model.value = ""; form.key.value = ""; form.models.replaceChildren(); explain(preset); } },
-      el("option", { value: "", selected: !chosen }, now.endpointUrl ? "Outra" : "Escolha…"), ...PRESETS.map((preset) => el("option", { value: preset.id, selected: preset === chosen }, preset.name))), help),
+    el("p.ajuda", {}, "Respostas melhores. O título e o resumo das notícias, o texto das matérias que você mandar traduzir ou analisar e as suas perguntas vão para o serviço que você escolher. A chave fica só neste navegador."),
+    el("label.campo", {}, el("span", {}, "Serviço"), el("select", { id: "ia-empresa", onchange: (event) => { const preset = PRESETS.find(({ id }) => id === event.target.value); form.url.value = preset.url; form.model.value = preset.model; form.key.value = ""; form.models.replaceChildren(); explain(preset); } },
+      ...PRESETS.map((preset) => el("option", { value: preset.id, selected: preset === chosen }, preset.name))), help),
     el("label.campo", {}, el("span", {}, "Endereço"), form.url),
     el("label.campo", {}, el("span", {}, "Chave de API"), form.key),
     el("label.campo", {}, el("span", {}, "Modelo"), form.model, form.models),

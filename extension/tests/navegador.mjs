@@ -147,11 +147,16 @@ async function provar(nome) {
     });
     await caso("conectar IA com chave: testa, grava e não mostra a chave (defeito 10)", async () => {
       await ir("ajustes");
+      assert.deepEqual(await p.avaliar(`const s = document.querySelector("#ia-empresa"); const ler = () => [document.querySelector("#ia-endereco").value, document.querySelector("#ia-modelo").value];
+        const inicio = [s.selectedOptions[0].textContent, ...ler()]; const opcoes = [...s.options].map((o) => o.textContent);
+        s.value = "outro"; s.dispatchEvent(new Event("change", { bubbles: true })); return { inicio, opcoes, outro: ler() }`),
+      { inicio: ["OpenAI", "https://api.openai.com/v1", "gpt-6-luna"], opcoes: ["OpenAI", "Outro serviço compatível", "IA no seu computador"], outro: ["", ""] });
       await p.digitar("#ia-endereco", "https://ia.teste/v1");
       await p.digitar("#ia-chave", "chave-de-teste");
       await p.digitar("#ia-modelo", "modelo-teste");
       await p.clicar("#ia-conectar");
       await aparece("#ia-situacao", "Conectada: modelo-teste");
+      assert.equal(await p.avaliar("return document.querySelector('#ia-empresa').value"), "outro");
       assert.equal(await p.avaliar("return document.querySelector('#ia-chave').value"), "");
       assert.ok(!(await p.avaliar("return document.documentElement.outerHTML")).includes("chave-de-teste"));
       assert.ok(!JSON.stringify(await p.avaliar(`return await chrome.runtime.sendMessage({ type: "GET_STATE" })`)).includes("chave-de-teste"));
