@@ -1,0 +1,387 @@
+// Ajustes: cada mudança é gravada na hora. Só a conexão com a IA tem botão, porque precisa ser testada.
+import { ALL_SOURCES, SOURCE_IDS, askAi, buildChatUrl, canonicalUrl, failureText, isLocalEndpoint } from "../sources.mjs";
+import { buildBackup, estimatePeriodCost, getSettings } from "../storage.mjs";
+import { browserAvailability, browserSession, hasOwnAi, translateFeed } from "./ai.mjs";
+import { fileName, fromOpml, toMarkdown, toOpml } from "./files.mjs";
+import { app, shown, state } from "./state.mjs";
+import { busy, button, download, el, formatNumber, iconButton, link, plural, send, timeAgo, toast } from "./dom.mjs";
+import { pageFrame } from "./pages.mjs";
+
+const settings = () => state.data.settings;
+
+export async function save(patch) {
+  const answer = await send("SAVE_SETTINGS", { settings: patch });
+  state.data.settings = answer.settings;
+  app.applyAppearance();
+}
+// Se a pessoa já mexeu de novo no mesmo controle, a falha do clique anterior não pode desfazer o mais novo.
+const turns = new Map();
+const isLast = (key) => { const turn = {}; turns.set(key, turn); return () => turns.get(key) === turn; };
+// Devolve se gravou. Se não gravou, `undo` volta só o controle mexido: refazer a página apagaria o que está digitado em outro campo.
+const saveNow = (patch, undo) => { const last = isLast(Object.keys(patch)[0]); return save(patch).then(() => true, (error) => { toast(error.message); if (last()) undo?.(); return false; }); };
+
+const check = (key, label, help) => el("label.chave", {},
+  el("input", { type: "checkbox", id: `aj-${key}`, checked: settings()[key], onchange: ({ target }) => saveNow({ [key]: target.checked }, () => { target.checked = settings()[key]; }) }),
+  el("span", {}, label, help && el("small", {}, help)));
+
+const radios = (key, options) => el("div.opcoes", { role: "radiogroup" }, ...Object.entries(options).map(([value, label]) => el("label", {},
+  el("input", { type: "radio", name: key, value, checked: settings()[key] === value, onchange: () => saveNow({ [key]: value }, () => document.getElementsByName(key).forEach((input) => { input.checked = input.value === settings()[key]; })) }), label)));
+
+const select = (key, label, options, help) => {
+  const current = settings()[key];
+  // Valor gravado por outra versão pode não estar na lista: aparece mesmo assim, em vez de mostrar outro.
+  const known = options.some(([value]) => value === current) ? options : [[current, String(current)], ...options];
+  return el("label.campo", {}, el("span", {}, label),
+    el("select", { id: `aj-${key}`, onchange: ({ target }) => saveNow({ [key]: Number(target.value) }, () => { target.value = settings()[key]; }) }, ...known.map(([value, text]) => el("option", { value, selected: value === current }, text))),
+    help && el("small", {}, help));
+};
+
+const number = (key, label, help) => el("label.campo", {}, el("span", {}, label),
+  el("input", { type: "number", id: `aj-${key}`, min: 0, step: "any", value: settings()[key], onchange: ({ target }) => {
+    const undo = () => { target.value = settings()[key]; };
+    if (target.validity.valid && target.value !== "") saveNow({ [key]: Number(target.value) }, undo); else { undo(); toast("Digite um número a partir de zero."); }
+  } }),
+  help && el("small", {}, help));
+
+const sections = {};
+const section = (id, title, build) => { sections[id] = () => el("section.secao", { id: `sec-${id}` }, el("h2", { tabIndex: -1 }, title), ...build().flat()); return [id, title]; };
+export const redraw = (id) => {
+  const old = document.getElementById(`sec-${id}`);
+  if (!old) return;
+  const focusId = old.contains(document.activeElement) ? document.activeElement.id : "";
+  old.replaceWith(sections[id]());
+  if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
+};
+
+const INDEX = [
+  section("ia", "Inteligência artificial", aiSection),
+  section("fontes", "Fontes", sourcesSection),
+  section("avisos", "Avisos e resumo do dia", alertsSection),
+  section("silenciados", "Silenciados", mutedSection),
+  section("aparencia", "Aparência e abertura", lookSection),
+  section("dados", "Seus dados", dataSection),
+];
+
+export function settingsPage() {
+  return pageFrame("Ajustes", null,
+    el("div.atalhos-secao", { role: "navigation", "aria-label": "Partes dos ajustes" }, ...INDEX.map(([id, title]) => el("button", { type: "button", onclick: () => goTo(id) }, title))),
+    ...INDEX.map(([id]) => sections[id]()));
+}
+
+export function goTo(id) {
+  const target = document.getElementById(`sec-${id}`);
+  target?.scrollIntoView();
+  target?.querySelector("h2").focus({ preventScroll: true });
+}
+
+// ---- IA ----
+export const PRESETS = [
+  { id: "openai", name: "OpenAI", url: "https://api.openai.com/v1", keys: "https://platform.openai.com/api-keys" },
+  { id: "openrouter", name: "OpenRouter", url: "https://openrouter.ai/api/v1", keys: "https://openrouter.ai/keys" },
+  { id: "gemini", name: "Google Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai", keys: "https://aistudio.google.com/apikey" },
+  { id: "groq", name: "Groq", url: "https://api.groq.com/openai/v1", keys: "https://console.groq.com/keys" },
+  { id: "mistral", name: "Mistral", url: "https://api.mistral.ai/v1", keys: "https://console.mistral.ai/api-keys" },
+  { id: "deepseek", name: "DeepSeek", url: "https://api.deepseek.com/v1", keys: "https://platform.deepseek.com/api_keys" },
+  { id: "ollama", name: "Ollama (no seu computador)", url: "http://localhost:11434/v1", keys: "" },
+];
+
+const FREE = [["translator", "Tradução da lista e dos textos"], ["summarizer", "Pontos principais da notícia"], ["chat", "Perguntas sobre as notícias"]];
+
+export function freeAiPanel(onReady) {
+  const box = el("div.campo", {}, el("p.suave", {}, "Verificando o que este navegador oferece…"));
+  const draw = async () => {
+    const found = await Promise.all(FREE.map(async ([kind, label]) => ({ kind, label, status: await browserAvailability(kind) })));
+    const usable = found.filter(({ status }) => status !== "unavailable");
+    if (!usable.some(({ kind }) => kind === "translator")) {
+      box.replaceChildren(el("p", {}, "Este navegador não oferece a tradução grátis. Ela existe no Chrome e no Edge recentes, em computador com espaço livre. Dá para usar uma chave de IA no lugar."));
+      return;
+    }
+    const missing = usable.filter(({ status }) => status !== "available");
+    const on = settings().browserAi;
+    box.replaceChildren(
+      el("ul", {}, ...found.map(({ label, status }) => el("li", {}, `${label}: `, el(`span.${status === "available" && on ? "ok" : "suave"}`, {}, status === "unavailable" ? "não disponível neste navegador" : status === "available" ? (on ? "ligado" : "pronto para ligar") : "precisa baixar")))),
+      el("div.acoes", {},
+        (!on || missing.length > 0) && button(missing.length ? "Baixar e ligar" : "Ligar", (event) => turnOn(event.currentTarget, missing.map(({ kind }) => kind)), { kind: "primario", id: "ligar-gratis" }),
+        on && button("Desligar", async () => { await saveNow({ browserAi: false }); draw(); }, { id: "desligar-gratis" })),
+      ...(missing.length ? [el("small", {}, "O navegador baixa os modelos uma vez e guarda. Pode levar alguns minutos e ocupar alguns GB.")] : []));
+  };
+  // Cada download precisa nascer do mesmo clique: todos começam juntos, antes de qualquer espera.
+  const turnOn = (node, kinds) => busy(node, async () => {
+    const bars = new Map(kinds.map((kind) => [kind, el("progress", { max: 1, value: 0, "aria-label": FREE.find(([id]) => id === kind)[1] })]));
+    const jobs = kinds.map((kind) => browserSession(kind, (loaded) => { bars.get(kind).value = loaded; }));
+    // Perguntar em português usa também o par inverso, que o navegador baixa à parte.
+    if (kinds.includes("chat")) browserSession("toEnglish").catch(() => {});
+    box.append(...bars.values());
+    const results = await Promise.allSettled(jobs);
+    if (await browserAvailability("translator") !== "available") {
+      toast("O navegador não conseguiu baixar a tradução. Confira a conexão e o espaço livre.");
+      await draw();
+      return;
+    }
+    await save({ browserAi: true });
+    if (results.some(({ status }) => status === "rejected")) toast("A tradução está ligada. Outra parte não pôde ser baixada neste computador.");
+    else toast("IA grátis ligada");
+    await draw();
+    onReady?.();
+    translateFeed().catch((error) => toast(error.message));
+  });
+  draw();
+  return box;
+}
+
+const originOf = (url) => { try { return new URL(url).origin; } catch { return ""; } };
+
+async function connect(form, status) {
+  const endpointUrl = form.url.value.trim(), model = form.model.value.trim(), typed = form.key.value.trim();
+  try { buildChatUrl(endpointUrl); } catch (error) { status(error.message, true); return; }
+  const local = isLocalEndpoint(endpointUrl);
+  const allowed = await chrome.permissions.request({ origins: [`${originOf(endpointUrl)}/*`] });
+  if (!allowed) { status("Sem a autorização do navegador não dá para falar com esta IA.", true); return; }
+  // Trocar de empresa não pode levar a chave antiga para a nova.
+  const current = await getSettings(SOURCE_IDS);
+  const apiKey = typed || (originOf(current.endpointUrl) === originOf(endpointUrl) ? current.apiKey : "");
+  if (!apiKey && !local) { status("Cole a chave desta empresa.", true); form.key.focus(); return; }
+  status("Buscando os modelos…");
+  const { names, problem, refused } = await listModels(endpointUrl, apiKey);
+  form.models.replaceChildren(...names.map((name) => el("option", { value: name })));
+  if (!model && problem) { status(problem, true); (apiKey && refused ? form.key : form.url).focus(); return; }
+  if (!model) { status(names.length ? `${plural(names.length, "modelo encontrado", "modelos encontrados")}. Escolha no campo Modelo e conecte de novo.` : "Escreva o nome do modelo e conecte de novo.", !names.length); form.model.focus(); return; }
+  status("Testando uma resposta…");
+  try {
+    const response = await askAi({ settings: { ...current, endpointUrl, model, apiKey }, prompt: "Responda apenas: ok", maxTokens: 400, timeoutMs: 45_000 });
+    await send("RECORD_USAGE", { usage: { ...response.usage, model: response.model, purpose: "teste" } });
+  } catch (error) { status(`Não conectou: ${error.message}`, true); return; }
+  await save({ endpointUrl, model, apiKey });
+  form.key.value = "";
+  redraw("ia");
+  toast(`Conectado: ${model}`);
+}
+
+function ollamaCommand() {
+  const origin = `"chrome-extension://${chrome.runtime.id}"`;
+  if (/Win/.test(navigator.userAgent)) return `setx OLLAMA_ORIGINS ${origin}`;
+  return /Mac/.test(navigator.userAgent) ? `launchctl setenv OLLAMA_ORIGINS ${origin}` : `OLLAMA_ORIGINS=${origin} ollama serve`;
+}
+
+async function listModels(endpointUrl, apiKey) {
+  let response;
+  try {
+    response = await fetch(`${endpointUrl.replace(/\/+$/, "").replace(/\/chat\/completions$/, "")}/models`, { credentials: "omit", headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {}, signal: AbortSignal.timeout(15_000) });
+  } catch {
+    return { names: [], problem: isLocalEndpoint(endpointUrl) ? "O serviço não respondeu. Confira se ele está aberto e liberado para esta extensão." : "Não foi possível falar com esta empresa. Confira o endereço e a sua conexão." };
+  }
+  if ([401, 403].includes(response.status)) return { names: [], refused: true, problem: apiKey ? "Esta empresa recusou a chave. Confira se ela foi copiada inteira." : "O serviço recusou a conexão. Confira se ele pede chave ou se precisa ser liberado para esta extensão." };
+  // Há serviço sem lista de modelos: aí basta escrever o nome.
+  if ([404, 405].includes(response.status)) return { names: [] };
+  if (!response.ok) return { names: [], problem: `O serviço ${failureText(new Error(`HTTP ${response.status}`))}. ${response.status === 429 || response.status >= 500 ? "Tente de novo mais tarde." : "Confira o endereço, a chave e a sua conta."}` };
+  try {
+    const { data } = await response.json();
+    return { names: data.map((entry) => String(entry.id).replace(/^models\//, "")).filter(Boolean).sort().slice(0, 500) };
+  } catch (error) { return error.name === "TimeoutError" ? { names: [], problem: "O serviço demorou demais para responder. Tente de novo." } : { names: [] }; }
+}
+
+function aiSection() {
+  const now = settings();
+  const chosen = PRESETS.find((preset) => preset.url === now.endpointUrl);
+  const form = {};
+  const line = el("p", { role: "status", id: "ia-situacao" }, hasOwnAi() ? el("span.ok", {}, `Conectada: ${now.model}`) : "");
+  const status = (text, failed = false) => line.replaceChildren(el(`span${failed ? ".falha" : ".suave"}`, {}, text));
+  const help = el("small");
+  const explain = (preset) => help.replaceChildren(...(preset?.id === "ollama" ? ["Não precisa de chave. Para o Ollama aceitar esta extensão, feche o Ollama ", /Win|Mac/.test(navigator.userAgent) ? "e, no terminal, rode o comando a seguir. Depois abra o Ollama de novo: " : "e abra-o pelo terminal com o comando a seguir, deixando o terminal aberto: ", el("code", {}, ollamaCommand())] : preset ? ["Crie a chave em ", link(preset.keys, new URL(preset.keys).hostname), ". O uso é cobrado por essa empresa."] : ["Qualquer serviço compatível com o formato da OpenAI."]));
+  form.url = el("input", { type: "url", id: "ia-endereco", value: now.endpointUrl, placeholder: "https://…/v1", autocomplete: "off", spellcheck: false });
+  form.key = el("input", { type: "password", id: "ia-chave", placeholder: now.hasKey ? "Chave guardada. Digite para trocar." : "Cole a chave aqui", autocomplete: "off", spellcheck: false });
+  form.models = el("datalist", { id: "ia-modelos" });
+  form.model = el("input", { type: "text", id: "ia-modelo", value: now.model, list: "ia-modelos", placeholder: "Conecte para ver a lista", autocomplete: "off", spellcheck: false });
+  explain(chosen);
+  const cost = estimatePeriodCost(state.data.usage, now);
+  const tokens = state.data.usage.reduce((sum, entry) => sum + (entry.totalTokens || entry.promptTokens + entry.completionTokens), 0);
+  return [
+    el("p.suave", {}, "A Central funciona sem IA. Ligue uma para traduzir, resumir e perguntar."),
+    el("h3", {}, "Grátis, do próprio navegador"),
+    el("p.ajuda", {}, "Roda no seu computador. Nada do que você lê sai daqui."),
+    freeAiPanel(),
+    el("h3", {}, "Com a sua chave"),
+    el("p.ajuda", {}, "Respostas melhores. O título e o resumo das notícias, o texto das matérias que você mandar traduzir ou analisar e as suas perguntas vão para a empresa que você escolher. A chave fica só neste navegador."),
+    el("label.campo", {}, el("span", {}, "Empresa"), el("select", { id: "ia-empresa", onchange: (event) => { const preset = PRESETS.find(({ id }) => id === event.target.value); form.url.value = preset?.url || ""; form.model.value = ""; form.key.value = ""; form.models.replaceChildren(); explain(preset); } },
+      el("option", { value: "", selected: !chosen }, now.endpointUrl ? "Outra" : "Escolha…"), ...PRESETS.map((preset) => el("option", { value: preset.id, selected: preset === chosen }, preset.name))), help),
+    el("label.campo", {}, el("span", {}, "Endereço"), form.url),
+    el("label.campo", {}, el("span", {}, "Chave de API"), form.key),
+    el("label.campo", {}, el("span", {}, "Modelo"), form.model, form.models),
+    line,
+    el("div.acoes", {}, button("Conectar e testar", (event) => busy(event.currentTarget, () => connect(form, status)), { kind: "primario", id: "ia-conectar" }),
+      (now.hasKey || now.endpointUrl) && button("Remover a chave", async () => { if (!await saveNow({ apiKey: "", endpointUrl: "", model: "" })) return; redraw("ia"); toast("Chave removida deste navegador"); }, { kind: "perigo", id: "ia-remover" })),
+    el("h3", {}, "O que a IA faz sozinha"),
+    check("autoTranslate", "Traduzir notícias em inglês", "Com a IA grátis ou com a sua chave."),
+    check("autoEnrich", "Analisar as 8 principais a cada coleta", "Só com chave. Gasta mais."),
+    el("div.linha-campos", {}, number("dailyTokenLimit", "Limite diário automático (tokens)", "Ao chegar nele, a IA só trabalha quando você pede. Token é um pedaço de palavra.")),
+    el("details", {}, el("summary", {}, `Uso: ${plural(state.data.usage.length, "chamada recente", "chamadas recentes")}, ${formatNumber(tokens)} tokens`),
+      el("div.linha-campos", {}, number("inputPrice", "Preço de entrada (US$ por 1 milhão)"), number("outputPrice", "Preço de saída (US$ por 1 milhão)")),
+      el("p.ajuda", {}, cost.total ? `Estimativa: US$ ${cost.total.toLocaleString("pt-BR", { maximumFractionDigits: 4 })} nessas chamadas, cerca de US$ ${cost.perMonth.toLocaleString("pt-BR", { maximumFractionDigits: 2 })} por mês.` : "Informe os preços do seu modelo para ver a estimativa de custo.")),
+  ];
+}
+
+// ---- Fontes ----
+const SOURCE_GROUPS = [
+  ["Brasil", (source) => source.lang === "pt"], ["Imprensa internacional", (source) => source.kind === "press" && source.lang !== "pt"],
+  ["Empresas de IA", (source) => source.kind === "official"], ["Comunidade, pesquisa, código e vídeos", (source) => ["community", "research", "open-source", "video"].includes(source.kind)],
+];
+
+function healthText(id) {
+  const health = state.data.health[id];
+  if (!health) return el("small", {}, "Ainda não consultada");
+  if (!health.ok) return el("small.falha", {}, `Falhou ${timeAgo(health.at)}: ${health.message || "sem resposta"}`);
+  return el("small", {}, health.count ? `${plural(health.count, "item", "itens")} ${timeAgo(health.at)}` : `Sem novidade ${timeAgo(health.at)}`);
+}
+
+const sourceRow = (source, checked, onchange, ...extra) => el("div.fonte-linha", {},
+  el("label.chave", {}, el("input", { type: "checkbox", id: `fonte-${source.id}`, checked, onchange }), el("span", {}, source.name, healthText(source.id))), ...extra);
+
+// Só a fonte clicada vai na mensagem: mandar a lista inteira desfaria o clique anterior ou o de outra janela.
+const enableSources = async (ids, enabled) => { state.data.settings = (await send("TOGGLE_SOURCE", { ids, enabled })).settings; };
+const undoCheck = (id, box, stored) => { const last = isLast(`fonte-${id}`); return (error) => { toast(error.message); if (last()) box.checked = stored(); }; };
+const toggleSource = (id, box) => enableSources([id], box.checked).catch(undoCheck(id, box, () => settings().enabledFeeds.includes(id)));
+const toggleCustom = (id, box) => send("TOGGLE_CUSTOM_FEED", { id, enabled: box.checked }).then((answer) => { state.data.settings.customFeeds = answer.customFeeds; }).catch(undoCheck(id, box, () => Boolean(settings().customFeeds.find((feed) => feed.id === id)?.enabled)));
+
+// Primeiro clique: pede a permissão do endereço digitado. Se o feed mora em outro endereço, mostra um segundo botão.
+async function addFeed(input, status) {
+  const typed = input.value.trim();
+  let origin;
+  try { origin = new URL(/^https?:\/\//i.test(typed) ? typed : `https://${typed}`).origin; } catch { origin = "null"; }
+  if (!typed || origin === "null") { status(el("span.falha", {}, "Digite um endereço de site válido.")); return; }
+  if (!await chrome.permissions.request({ origins: [`${origin}/*`] })) { status(el("span.falha", {}, "Sem a autorização do navegador não dá para ler este site.")); return; }
+  await finishFeed(typed, status);
+}
+
+async function finishFeed(url, status) {
+  status(el("span.suave", {}, "Procurando o feed…"));
+  const answer = await chrome.runtime.sendMessage({ type: "ADD_CUSTOM_FEED", url });
+  if (answer.needsOrigin) {
+    const { hostname } = new URL(answer.needsOrigin);
+    status(el("span", {}, `As notícias deste site ficam em ${hostname}. `), button(`Autorizar ${hostname}`, (event) => busy(event.currentTarget, async () => {
+      if (await chrome.permissions.request({ origins: [`${answer.needsOrigin}/*`] })) await finishFeed(url, status);
+      else status(el("span.falha", {}, "Sem a autorização do navegador não dá para ler este site."));
+    }), { id: "autorizar-origem" }));
+    return;
+  }
+  if (answer.error) { status(el("span.falha", {}, answer.error)); return; }
+  state.data.settings.customFeeds = answer.customFeeds;
+  redraw("fontes");
+  toast(`Fonte adicionada: ${answer.feed.name}`, { label: "Buscar agora", run: app.refresh });
+}
+
+function pickFile(accept, read) {
+  el("input", { type: "file", accept, onchange: async (event) => {
+    const [file] = event.target.files;
+    if (!file) return;
+    try { if (file.size > 20_000_000) throw new Error("O arquivo é grande demais."); await read(await file.text()); } catch (error) { toast(error instanceof SyntaxError ? "Este arquivo está danificado." : error.message); }
+  } }).click();
+}
+
+function importOpml(text) {
+  const { feeds, known } = fromOpml(text);
+  const origins = [...new Set(feeds.map((feed) => `${originOf(feed.url)}/*`))];
+  app.dialog("Importar fontes", el("p", {}, `${plural(feeds.length + known.length, "fonte encontrada", "fontes encontradas")} no arquivo.${known.length ? ` ${plural(known.length, "já vem com a Central e só será ligada", "já vêm com a Central e só serão ligadas")} aqui.` : ""}${origins.length ? ` O navegador vai pedir autorização para ler ${plural(origins.length, "site", "sites")}.` : ""}`),
+    el("div.acoes", {}, button(origins.length ? "Autorizar e importar" : "Importar", (event) => busy(event.currentTarget, async () => {
+      if (origins.length && !await chrome.permissions.request({ origins })) { toast("Importação cancelada."); return; }
+      const { customFeeds } = await send("IMPORT_FEEDS", { feeds });
+      state.data.settings.customFeeds = customFeeds;
+      if (known.length) await enableSources(known, true);
+      app.closeDialog();
+      redraw("fontes");
+      const left = feeds.filter((feed) => !customFeeds.some((entry) => canonicalUrl(entry.url) === canonicalUrl(feed.url))).length;
+      toast(left ? `Fontes importadas. ${plural(left, "ficou de fora", "ficaram de fora")}: o limite é de ${customFeeds.length}.` : "Fontes importadas", { label: "Buscar agora", run: app.refresh });
+    }), { kind: "primario" })));
+}
+
+function sourcesSection() {
+  const { enabledFeeds, customFeeds } = settings();
+  const input = el("input", { type: "text", id: "nova-fonte", inputMode: "url", placeholder: "site.com.br ou canal do YouTube", autocomplete: "off", onkeydown: (event) => { if (event.key === "Enter") document.getElementById("adicionar-fonte").click(); } });
+  const line = el("div.acoes", { role: "status" });
+  const status = (...nodes) => line.replaceChildren(...nodes);
+  return [
+    check("autoRefresh", "Buscar notícias sozinha"),
+    el("div.linha-campos", {},
+      select("refreshMinutes", "Buscar a cada", [[15, "15 minutos"], [30, "30 minutos"], [60, "1 hora"], [180, "3 horas"], [360, "6 horas"]]),
+      select("hours", "Mostrar notícias das últimas", [[24, "24 horas"], [48, "48 horas"], [72, "3 dias"], [168, "7 dias"], [720, "30 dias"]]),
+      select("maxItems", "No máximo", [[50, "50 notícias"], [100, "100 notícias"], [150, "150 notícias"], [250, "250 notícias"]])),
+    el("h3", {}, "Adicionar uma fonte"),
+    el("div.linha-campos", {}, el("label.campo", {}, el("span.so-leitor", {}, "Endereço do site"), input), button("Adicionar", (event) => busy(event.currentTarget, () => addFeed(input, status)), { kind: "primario", id: "adicionar-fonte" })),
+    line,
+    customFeeds.length > 0 && el("h3", {}, "Minhas fontes"),
+    customFeeds.length > 0 && el("div.fontes", {}, ...customFeeds.map((feed) => sourceRow(feed, feed.enabled, (event) => toggleCustom(feed.id, event.target),
+      iconButton("fechar", `Remover ${feed.name}`, (event) => busy(event.currentTarget, async () => {
+        const { customFeeds: rest } = await send("REMOVE_CUSTOM_FEED", { id: feed.id });
+        state.data.settings.customFeeds = rest;
+        redraw("fontes");
+        toast(`${feed.name} removida`, { label: "Desfazer", run: async () => { state.data.settings.customFeeds = (await send("IMPORT_FEEDS", { feeds: [feed] })).customFeeds; redraw("fontes"); } });
+      }))))),
+    ...SOURCE_GROUPS.flatMap(([title, test]) => [el("h3", {}, title), el("div.fontes", {}, ...ALL_SOURCES.filter(test).map((source) => sourceRow(source, enabledFeeds.includes(source.id), (event) => toggleSource(source.id, event.target))))]),
+    el("div.acoes", {}, button("Importar OPML", () => pickFile(".opml,.xml", importOpml)), button("Exportar OPML", () => download(fileName("fontes", "opml"), toOpml(settings()), "text/x-opml")), el("span.ajuda", {}, "OPML é o formato que os leitores de notícias usam para trocar listas de fontes.")),
+  ];
+}
+
+// ---- Avisos, silenciados ----
+function terms(list, label, placeholder, sectionId) {
+  const change = async (term, remove = false) => {
+    if (!term.trim()) return;
+    try { state.data.settings[list] = (await send("CHANGE_TERM", { list, term, remove }))[list]; redraw(sectionId); document.getElementById(`novo-${list}`)?.focus(); } catch (error) { toast(error.message); }
+  };
+  const input = el("input", { type: "text", id: `novo-${list}`, maxLength: 60, placeholder, onkeydown: (event) => { if (event.key === "Enter") change(input.value); } });
+  return [
+    el("div.linha-campos", {}, el("label.campo", {}, el("span", {}, label), input), button("Adicionar", () => change(input.value))),
+    settings()[list].length > 0 && el("ul.termos", {}, ...settings()[list].map((term) => el("li.termo", {}, term, iconButton("fechar", `Remover ${term}`, () => change(term, true))))),
+  ];
+}
+
+function alertsSection() {
+  return [
+    check("notifications", "Avisar quando chegar notícia nova", "Só na busca automática. No Mac e no Windows, o navegador também precisa ter permissão de notificar."),
+    check("badge", "Mostrar a quantidade de novas no ícone"),
+    ...terms("watchTerms", "Avisar com destaque quando aparecer", "Ex.: Gemini, regulação", "avisos"),
+    check("digestEnabled", "Montar o resumo do dia sozinha", "Sem IA, traz os destaques. Com a sua chave, vem escrito."),
+    el("div.linha-campos", {}, el("label.campo", {}, el("span", {}, "Horário do resumo"), el("input", { type: "time", id: "aj-digestTime", value: settings().digestTime, onchange: ({ target }) => { if (target.value) saveNow({ digestTime: target.value }, () => { target.value = settings().digestTime; }); } }))),
+  ];
+}
+
+function mutedSection() {
+  return [el("p.suave", {}, "Notícias com estas palavras não aparecem na lista, nos avisos nem no resumo."), ...terms("mutedTerms", "Palavra ou expressão", "Ex.: criptomoeda", "silenciados")];
+}
+
+function lookSection() {
+  return [
+    el("h3", {}, "Tema"), radios("theme", { system: "Do sistema", light: "Claro", dark: "Escuro" }),
+    el("h3", {}, "Letra da leitura"), radios("readingSize", { normal: "Normal", grande: "Grande" }),
+    el("h3", {}, "Ao clicar no ícone, abrir em"), radios("openMode", { janela: "Janela própria", aba: "Aba", painel: "Painel lateral" }),
+    el("div.acoes", {}, button("Mudar os atalhos do navegador", () => chrome.tabs.create({ url: "chrome://extensions/shortcuts" })), button("Ver atalhos do teclado", app.showShortcuts)),
+  ];
+}
+
+// ---- Dados ----
+function exportSaved() {
+  const entries = Object.values(state.data.saved);
+  if (!entries.length) { toast("Você ainda não salvou notícias."); return; }
+  const notes = new Map(entries.map((entry) => [entry.item.id, entry.note]));
+  download(fileName("salvos", "md"), toMarkdown("Notícias salvas", entries.map(({ item }) => ({ ...item, ...shown(item) })), (item) => (notes.get(item.id) ? `\n\n> ${notes.get(item.id).replace(/\n/g, "\n> ")}` : "")), "text/markdown");
+}
+
+function confirmErase() {
+  app.dialog("Apagar tudo deste navegador?", el("p", {}, "Somem os salvos, as anotações, os resumos, as fontes que você adicionou, os ajustes e a chave de IA. Não dá para desfazer. Se quiser guardar algo, baixe uma cópia antes."),
+    el("div.acoes", {}, button("Apagar tudo", (event) => busy(event.currentTarget, async () => {
+      await send("CLEAR_LOCAL_DATA");
+      localStorage.removeItem("central-ia.tema");
+      location.replace(location.pathname);
+    }), { kind: "perigo", id: "confirmar-apagar" }), button("Cancelar", app.closeDialog)));
+}
+
+function dataSection() {
+  return [
+    el("p.suave", {}, "Tudo fica neste navegador. Não há conta, servidor nosso nem rastreamento. A Central só fala com as fontes ligadas, com os sites que você autorizar e com a IA que você escolher. As imagens e miniaturas vêm direto de quem publicou."),
+    el("div.acoes", {},
+      button("Baixar cópia de segurança", (event) => busy(event.currentTarget, async () => download(fileName("copia", "json"), JSON.stringify(await buildBackup(SOURCE_IDS), null, 2), "application/json")), { iconName: "baixar", id: "baixar-copia" }),
+      button("Restaurar cópia", () => pickFile(".json", async (text) => { const { saved, left } = await send("RESTORE_BACKUP", { backup: JSON.parse(text) }); await app.reload(); toast(`Cópia restaurada: ${plural(saved, "notícia salva", "notícias salvas")}${left ? `. ${plural(left, "não coube", "não couberam")} no limite de 500` : ""}`); })),
+      button("Exportar salvos em Markdown", exportSaved)),
+    el("p.ajuda", {}, "A cópia leva salvos, anotações, fontes e ajustes. A chave e o endereço da IA ficam de fora."),
+    el("div.acoes", {}, button("Apagar tudo", confirmErase, { kind: "perigo", id: "apagar-tudo" })),
+    el("p.ajuda", {}, `Central IA ${chrome.runtime.getManifest().version}`),
+  ];
+}

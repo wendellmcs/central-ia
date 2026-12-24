@@ -1,0 +1,546 @@
+// Os defeitos da versão 0.1 que moram no núcleo e as regras de coleta, fila e resumo.
+// Os que só aparecem na tela estão em navegador.mjs, com o mesmo número.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { SOURCE_IDS, askAi, buildChatUrl, clusterStoriesLocally, collectNews, dedupeAndMerge, fetchText, isAboutAi, looksPortuguese, makeItemForTest, matchWatchTerms, isMuted, pickHighlights, rankItems } from "../sources.mjs";
+import { STORAGE_KEYS, normalizeSettings, getSaved, toggleSaved, updateSaved, saveSnapshot, getQueue, getDailyTokens, getSettings, updateSettings, buildBackup, restoreBackup, recordHealth, getHealth, getReadings } from "../storage.mjs";
+import { nextDigestAt } from "../background.mjs";
+import { coletar } from "../../fontes.mjs";
+import { ate } from "./apoio/navegador-cdp.mjs";
+
+const hoursAgo = (hours) => new Date(Date.now() - hours * 3_600_000).toISOString();
+const story = (title, extra = {}) => makeItemForTest({ title, url: `https://exemplo.dev/${encodeURIComponent(title)}`, source: "Blog", sourceId: "blog", publishedAt: hoursAgo(1), ...extra });
+const rss = (items) => `<?xml version="1.0"?><rss><channel>${items.map(({ title, url, hours = 1 }) => `<item><title>${title}</title><link>${url}</link><pubDate>${new Date(Date.now() - hours * 3_600_000).toUTCString()}</pubDate></item>`).join("")}</channel></rss>`;
+
+let caseNumber = 0;
+// Um "navegador" de mentira por caso: armazenamento, alarmes, avisos e permissões observáveis.
+async function browser({ stored = {}, respond = () => null } = {}) {
+  const store = new Map(Object.entries(structuredClone(stored)));
+  const alarms = new Map(), notifications = [], created = [], asked = [], events = {};
+  const event = (name) => ({ addListener: (fn) => { events[name] = fn; } });
+  globalThis.chrome = {
+    storage: { local: {
+      get: async (key) => ({ [key]: structuredClone(store.get(key)) }),
+      set: async (values) => { for (const [key, value] of Object.entries(values)) store.set(key, structuredClone(value)); },
+      remove: async (keys) => { for (const key of [].concat(keys)) store.delete(key); },
+    } },
+    alarms: {
+      get: async (name) => alarms.get(name),
+      create: async (name, info) => { created.push(name); alarms.set(name, { name, scheduledTime: info.when ?? Date.now() + info.periodInMinutes * 60_000, ...info }); },
+      clear: async (name) => alarms.delete(name),
+      onAlarm: event("alarm"),
+    },
+    notifications: { create: (id, options) => notifications.push({ id, ...options }), clear() {}, onClicked: event("notification") },
+    runtime: { id: "abc", getURL: (path) => `chrome-extension://abc/${path}`, onMessage: event("message"), onInstalled: event("installed"), onStartup: event("startup") },
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    asked.push({ url: String(url), body: options?.body ? JSON.parse(options.body) : null });
+    const answer = await respond(String(url), asked.at(-1));
+    if (answer == null) return new Response("não achei", { status: 404 });
+    return answer instanceof Response ? answer : new Response(typeof answer === "string" ? answer : JSON.stringify(answer));
+  };
+  const background = await import(`../background.mjs?caso=${++caseNumber}`);
+  const send = (message) => new Promise((resolve) => { if (!events.message(message, {}, resolve)) resolve({ ignored: true }); });
+  return { store, alarms, notifications, created, asked, events, background, send, close() { globalThis.fetch = realFetch; delete globalThis.chrome; } };
+}
+
+const withAi = { endpointUrl: "https://ia.teste/v1", apiKey: "segredo-de-teste", model: "m", autoEnrich: false };
+const onlyOpenAi = { enabledFeeds: ["openai"], knownSources: ["openai", "google-ai", "deepmind"] };
+const chat = (content, usage = { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 }) => ({ model: "m", choices: [{ message: { content } }], usage });
+
+test("defeito 1: tema e fontes salvam sem endereço nem modelo de IA", async () => {
+  const nav = await browser();
+  const { settings } = await nav.send({ type: "SAVE_SETTINGS", settings: { theme: "light", hours: 24 } });
+  assert.equal(settings.theme, "light");
+  assert.equal(nav.store.get(STORAGE_KEYS.settings).hours, 24);
+  assert.equal("apiKey" in settings, false, "a chave não pode voltar para a tela");
+  assert.equal(settings.hasKey, false);
+  nav.close();
+});
+
+test("defeito 2: depois de apagar os dados o feed volta a atualizar", async () => {
+  const nav = await browser({ stored: { "aiNews.refreshPaused": true, "aiNews.presentation": {} }, respond: (url) => (url.includes("openai.com") ? rss([{ title: "Volta do feed", url: "https://openai.com/1" }]) : null) });
+  await nav.send({ type: "CLEAR_LOCAL_DATA" });
+  assert.equal(nav.store.size, 0, `sobrou: ${[...nav.store.keys()]}`);
+  const snapshot = await nav.send({ type: "REFRESH_NOW" });
+  assert.deepEqual(snapshot.items.map((item) => item.title), ["Volta do feed"]);
+  nav.close();
+});
+
+test("apagar durante uma coleta não deixa a coleta regravar os dados", async () => {
+  let release, started;
+  const gate = new Promise((resolve) => { release = resolve; }), asked = new Promise((resolve) => { started = resolve; });
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: onlyOpenAi }, respond: async () => { started(); await gate; return rss([{ title: "Atrasada", url: "https://openai.com/x" }]); } });
+  const refresh = nav.send({ type: "REFRESH_NOW" });
+  await asked;
+  await nav.send({ type: "CLEAR_LOCAL_DATA" });
+  release();
+  await refresh;
+  assert.deepEqual([...nav.store.keys()], []);
+  nav.close();
+});
+
+test("defeito 4: o salvo guarda a notícia inteira e aceita coleção e nota", async () => {
+  const nav = await browser();
+  const item = story("Vai sair do feed", { summary: "Resumo" });
+  assert.deepEqual(await toggleSaved(item), { active: true });
+  await updateSaved(item.id, { collection: "  Ler   depois ", note: "minha nota" });
+  await saveSnapshot({ items: [] });
+  const entry = (await getSaved())[item.id];
+  assert.equal(entry.item.title, "Vai sair do feed");
+  assert.equal(entry.item.url, item.url);
+  assert.equal(entry.collection, "Ler depois");
+  assert.equal(entry.note, "minha nota");
+  assert.deepEqual(await toggleSaved(item), { active: false });
+  assert.deepEqual(await getSaved(), {});
+  nav.close();
+});
+
+test("favoritos da versão 0.1 migram; o que não se acha fica guardado, não some", async () => {
+  const item = story("Ainda no feed");
+  const nav = await browser({ stored: { [STORAGE_KEYS.favorites]: [item.id, "story-lida", "story-perdida"], [STORAGE_KEYS.snapshot]: { items: [item] }, [STORAGE_KEYS.stories]: { "story-lida|pt-BR": { title: "Só na leitura", summary: "S", analysis: "A" } } } });
+  const saved = await getSaved();
+  assert.deepEqual(Object.values(saved).map((entry) => entry.item.title).sort(), ["Ainda no feed", "Só na leitura"]);
+  assert.deepEqual(nav.store.get(STORAGE_KEYS.favorites), ["story-perdida"]);
+  nav.close();
+});
+
+test("defeito 6: acordar o segundo plano não reinicia a contagem do alarme", async () => {
+  const nav = await browser();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const before = nav.created.filter((name) => name === "ai-news-refresh").length;
+  assert.equal(before, 1);
+  await import(`../background.mjs?caso=${++caseNumber}`);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(nav.created.filter((name) => name === "ai-news-refresh").length, 1, "o alarme foi recriado");
+  await nav.send({ type: "SAVE_SETTINGS", settings: { refreshMinutes: 60 } });
+  assert.equal(nav.alarms.get("ai-news-refresh").periodInMinutes, 60);
+  nav.close();
+});
+
+test("defeito 8: a fila traduz em lotes, grava o que falta e respeita o limite do dia", async () => {
+  const titles = Array.from({ length: 20 }, (_, index) => ({ title: `Story number ${"abcdefghijklmnopqrst"[index].repeat(5)}`, url: `https://openai.com/${index}` }));
+  const nav = await browser({
+    stored: { [STORAGE_KEYS.settings]: { ...onlyOpenAi, ...withAi, dailyTokenLimit: 200 } },
+    respond: (url, { body }) => {
+      if (url.includes("openai.com")) return rss(titles);
+      if (!url.includes("ia.teste")) return null;
+      const ids = [...body.messages[1].content.matchAll(/\{"id":"(story-[^"]+)"/g)].map((match) => match[1]);
+      assert.ok(ids.length <= 8, `lote grande demais: ${ids.length}`);
+      return chat(JSON.stringify(ids.map((id) => ({ id, title: `Traduzido ${id}`, summary: "R" }))));
+    },
+  });
+  await nav.send({ type: "REFRESH_NOW" });
+  await nav.background.runQueue();
+  // Cada pedido gasta 150: o segundo passa do limite de 200 e o terceiro não pode acontecer.
+  assert.equal(nav.asked.filter((call) => call.url.includes("ia.teste")).length, 2);
+  assert.equal(Object.keys(nav.store.get(STORAGE_KEYS.translations)).length, 16);
+  assert.equal(await getDailyTokens(), 300);
+  assert.equal(nav.alarms.has("ai-news-queue"), false, "alarme da fila ficou ligado à toa");
+  nav.close();
+});
+
+test("fila gravada continua quando o segundo plano volta", async () => {
+  const item = story("Pending story from yesterday");
+  const nav = await browser({
+    stored: { [STORAGE_KEYS.settings]: withAi, [STORAGE_KEYS.snapshot]: { items: [item], videos: [] }, [STORAGE_KEYS.queue]: { translate: [], enrich: [item.id] } },
+    respond: (url) => (url.includes("ia.teste") ? chat(JSON.stringify([{ id: item.id, title: "T", summary: "S", analysis: "## A" }])) : null),
+  });
+  await nav.background.runQueue();
+  assert.equal((await getReadings())[`${item.id}|pt-BR`].analysis, "## A");
+  assert.deepEqual(await getQueue(), { translate: [], enrich: [] });
+  nav.close();
+});
+
+test("análise automática pula notícia que só tem título: a IA inventaria o resto", async () => {
+  const feed = rss([{ title: "New model title only", url: "https://openai.com/a" }, { title: "Agents platform for developers", url: "https://openai.com/b" }]);
+  const cut = feed.lastIndexOf("</item>");
+  const withSummary = `${feed.slice(0, cut)}<description>${"The company released a platform for building agents. ".repeat(3)}</description>${feed.slice(cut)}`;
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: { ...withAi, ...onlyOpenAi, autoEnrich: true, autoTranslate: false } }, respond: (url, { body }) => (url.includes("openai.com") ? withSummary : url.includes("ia.teste") ? chat(JSON.stringify([...body.messages[1].content.matchAll(/\(id: ([^)]+)\)/g)].map(([, id]) => ({ id, title: "T", summary: "S", analysis: "## A" })))) : null) });
+  await nav.send({ type: "REFRESH_NOW" });
+  await nav.background.runQueue();
+  const prompts = nav.asked.filter(({ url }) => url.includes("ia.teste")).map(({ body }) => body.messages[1].content).join("\n");
+  assert.match(prompts, /Agents platform/);
+  assert.doesNotMatch(prompts, /title only/);
+  nav.close();
+});
+
+test("IA falhando duas vezes para a fila em vez de insistir e gastar", async () => {
+  const items = Array.from({ length: 30 }, (_, index) => story(`Story ${"abcdefghijklmnopqrstuvwxyzabcd"[index].repeat(4)}${index}`));
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: withAi, [STORAGE_KEYS.snapshot]: { items, videos: [] }, [STORAGE_KEYS.queue]: { translate: items.map((item) => item.id) } }, respond: () => new Response("{}", { status: 401 }) });
+  await nav.background.runQueue();
+  assert.equal(nav.asked.length, 2);
+  nav.close();
+});
+
+test("defeito 11: no máximo 3 da mesma fonte entre os 15 primeiros", () => {
+  const items = [
+    ...Array.from({ length: 12 }, (_, index) => story(`AWS ${index}`, { sourceId: "aws", kind: "official", publishedAt: hoursAgo(0.1) })),
+    ...Array.from({ length: 20 }, (_, index) => story(`Outra ${index}`, { sourceId: `fonte-${index}`, kind: "press", publishedAt: hoursAgo(5) })),
+  ];
+  const ranked = rankItems(items);
+  assert.equal(ranked.length, 32, "ordenar não pode perder notícia");
+  assert.equal(ranked.slice(0, 15).filter((item) => item.sourceId === "aws").length, 3);
+});
+
+test("artigos não tomam o topo mesmo vindo de fontes diferentes", () => {
+  const items = [...Array.from({ length: 10 }, (_, index) => story(`Paper ${index}`, { sourceId: index % 2 ? "arxiv" : "hf-papers", kind: "research", score: 900 })), ...Array.from({ length: 15 }, (_, index) => story(`Matéria ${index}`, { sourceId: `f${index}`, kind: "press" }))];
+  assert.equal(rankItems(items).slice(0, 15).filter((item) => item.kind === "research").length, 3);
+});
+
+test("defeito 14: atualização manual não notifica; a automática avisa e o clique leva à notícia", async () => {
+  let title = "Primeira notícia";
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: onlyOpenAi }, respond: (url) => (url.includes("openai.com") ? rss([{ title, url: `https://openai.com/${title.length}` }]) : null) });
+  await nav.send({ type: "REFRESH_NOW" });
+  title = "Segunda notícia, manual";
+  await nav.send({ type: "REFRESH_NOW" });
+  assert.equal(nav.notifications.length, 0);
+  title = "Terceira notícia, automática de verdade";
+  await nav.background.refreshFeed({ reason: "scheduled" });
+  assert.equal(nav.notifications.length, 1);
+  assert.match(nav.notifications[0].title, /1 notícia nova/);
+  const target = nav.store.get(STORAGE_KEYS.snapshot).items[0].id;
+  assert.equal(nav.notifications[0].id, `ai-news|noticia|${target}`);
+  const opened = [];
+  chrome.windows = { create: async (options) => opened.push(options.url) };
+  nav.events.notification(nav.notifications[0].id);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(opened, [`chrome-extension://abc/dashboard.html#noticia=${target}`]);
+  nav.close();
+});
+
+test("GPT 5 e GPT 6 são notícias diferentes", () => {
+  const base = "OpenAI announces general availability of GPT";
+  assert.equal(dedupeAndMerge([story(`${base} 5 for everyone`), story(`${base} 6 for everyone`)]).length, 2);
+  assert.equal(dedupeAndMerge([story(`${base} 6 for everyone`), story(`${base} 6 for everyone!`, { url: "https://outro.dev/6" })]).length, 1);
+});
+
+test("feed em ISO-8859-1 mantém os acentos", async () => {
+  const realFetch = globalThis.fetch;
+  const bytes = Buffer.from('<?xml version="1.0" encoding="ISO-8859-1"?><rss><title>Inteligência e educação</title></rss>', "latin1");
+  globalThis.fetch = async () => new Response(bytes, { headers: { "content-type": "text/xml" } });
+  assert.match(await fetchText("https://feeds.folha.uol.com.br/tec"), /Inteligência e educação/);
+  globalThis.fetch = realFetch;
+});
+
+test("filtro de IA: sigla só em maiúscula, promoção fica de fora", () => {
+  for (const title of ["Nova IA do Google", "OpenAI lança recurso", "Uso de inteligência artificial cresce", "Claude copia ChatGPT"]) assert.ok(isAboutAi(title), title);
+  for (const title of ["Ele ia comprar um celular", "Governo libera sinal 5G", "Soundbar LG com IA tem melhor preço", "49% OFF: relógio com IA"]) assert.ok(!isAboutAi(title), title);
+});
+
+test("fonte fora do ar mantém as notícias dela e espera antes da próxima tentativa automática", async () => {
+  let down = false;
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: onlyOpenAi }, respond: (url) => (url.includes("openai.com") && !down ? rss([{ title: "Chegou antes da queda", url: "https://openai.com/1" }]) : null) });
+  await nav.send({ type: "REFRESH_NOW" });
+  down = true;
+  const snapshot = await nav.background.refreshFeed({ reason: "scheduled" });
+  assert.deepEqual(snapshot.items.map((item) => item.title), ["Chegou antes da queda"]);
+  assert.equal((await getHealth()).openai.failures, 1);
+  const calls = nav.asked.length;
+  const again = await nav.background.refreshFeed({ reason: "scheduled" });
+  assert.equal(nav.asked.length, calls, "insistiu com a fonte que falhou agora há pouco");
+  assert.equal(again.items.length, 1, "pular a fonte apagou as notícias dela");
+  await nav.send({ type: "REFRESH_NOW" });
+  assert.ok(nav.asked.length > calls, "o clique da pessoa precisa tentar de novo");
+  nav.close();
+});
+
+test("a espera por falha cresce e tem teto", async () => {
+  const nav = await browser();
+  const now = Date.now(), fail = [{ id: "x", name: "X", ok: false, count: 0, message: "HTTP 500" }];
+  const waits = [];
+  for (let index = 0; index < 6; index += 1) waits.push(((await recordHealth(fail, now)).x.retryAt - now) / 3_600_000);
+  assert.deepEqual(waits, [0.5, 1, 2, 4, 6, 6]);
+  assert.equal((await recordHealth([{ id: "x", name: "X", ok: true, count: 1 }], now)).x.failures, 0);
+  nav.close();
+});
+
+test("IA que recusa max_tokens e temperature é atendida e lembrada", async () => {
+  const nav = await browser({ respond: (_url, { body }) => {
+    if ("max_tokens" in body) return new Response('{"error":"Unsupported parameter: max_tokens. Use max_completion_tokens"}', { status: 400 });
+    if ("temperature" in body) return new Response('{"error":"temperature is not supported"}', { status: 400 });
+    return chat("ok");
+  } });
+  const settings = { ...withAi, model: "exigente" };
+  assert.equal((await askAi({ settings, prompt: "oi" })).answer, "ok");
+  assert.equal(nav.asked.length, 3);
+  await askAi({ settings, prompt: "oi" });
+  assert.equal(nav.asked.length, 4, "esqueceu o que o modelo recusou");
+  nav.close();
+});
+
+test("chave só viaja por https; IA local funciona sem chave", async () => {
+  assert.throws(() => buildChatUrl("http://api.exemplo.com/v1"), /https/);
+  assert.equal(buildChatUrl("http://localhost:11434/v1"), "http://localhost:11434/v1/chat/completions");
+  const nav = await browser({ respond: () => chat("local") });
+  assert.equal((await askAi({ settings: { endpointUrl: "http://localhost:11434/v1", model: "m" }, prompt: "oi" })).answer, "local");
+  await assert.rejects(askAi({ settings: { endpointUrl: "https://api.exemplo.com/v1", model: "m" }, prompt: "oi" }), /Falta a chave/);
+  nav.close();
+});
+
+test("cópia de segurança não leva chave nem endereço, e restaurar não apaga os do computador", async () => {
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: { ...withAi, endpointUrl: "https://ia.teste/v1?token=abc", mutedTerms: ["cripto"] } } });
+  await toggleSaved(story("Guardada"));
+  const backup = await buildBackup();
+  assert.doesNotMatch(JSON.stringify(backup), /segredo-de-teste|ia\.teste|token=abc/);
+  await updateSettings((current) => ({ ...current, mutedTerms: [] }));
+  await toggleSaved(story("Guardada"));
+  assert.deepEqual(await restoreBackup({ ...backup, settings: { ...backup.settings, apiKey: "de-outro", endpointUrl: "https://mal.example", invasor: 1 } }), { saved: 1, left: 0 });
+  const settings = await getSettings();
+  assert.equal(settings.apiKey, "segredo-de-teste");
+  assert.equal(settings.endpointUrl, "https://ia.teste/v1?token=abc");
+  assert.deepEqual(settings.mutedTerms, ["cripto"]);
+  assert.equal("invasor" in settings, false);
+  assert.equal(Object.keys(await getSaved()).length, 1);
+  await assert.rejects(restoreBackup({ format: "outro" }), /não é uma cópia/);
+  nav.close();
+});
+
+test("fonte nova da extensão chega ligada sem desfazer o que a pessoa desligou", () => {
+  const ids = ["openai", "mistral", "folha-tec"];
+  assert.deepEqual(normalizeSettings({ enabledFeeds: ["openai"] }, ids).enabledFeeds, ["openai", "folha-tec"]);
+  assert.deepEqual(normalizeSettings({ enabledFeeds: ["openai"], knownSources: ids }, ids).enabledFeeds, ["openai"]);
+});
+
+test("alerta e silêncio casam palavra inteira", () => {
+  const item = story("A fragile truce over llamas and RAG");
+  assert.equal(matchWatchTerms([story("A fragile truce")], ["RAG"]).length, 0);
+  assert.equal(matchWatchTerms([item], ["rag"]).length, 1);
+  assert.equal(isMuted(item, ["llama"]), false);
+  assert.equal(isMuted(item, ["Llamas"]), true);
+  assert.equal(isMuted(story("Preço em C++ (beta)"), ["C++"]), true);
+});
+
+test("resumo do dia: sai uma vez, sem IA, e respeita o que foi silenciado", async () => {
+  const items = [story("Destaque um"), story("Tudo sobre cripto"), story("Velha", { publishedAt: hoursAgo(40) })];
+  assert.deepEqual(pickHighlights(items, { mutedTerms: ["cripto"] }).map((item) => item.title), ["Destaque um"]);
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: { digestTime: "00:00", mutedTerms: ["cripto"] }, [STORAGE_KEYS.snapshot]: { items, videos: [], generatedAt: new Date().toISOString() } } });
+  await nav.events.startup();
+  await nav.events.startup();
+  const digests = nav.store.get(STORAGE_KEYS.digests);
+  assert.equal(digests.length, 1);
+  assert.equal(digests[0].byAi, false);
+  assert.deepEqual(digests[0].items.map((item) => item.title), ["Destaque um"]);
+  assert.equal(nav.notifications.filter((note) => note.id.startsWith("ai-news|resumo|")).length, 1);
+  nav.close();
+});
+
+test("próximo resumo cai hoje se ainda não passou, senão amanhã", () => {
+  assert.equal(nextDigestAt("08:00", new Date(2026, 11, 24, 7, 30)), new Date(2026, 11, 24, 8, 0).getTime());
+  assert.equal(nextDigestAt("08:00", new Date(2026, 11, 24, 8, 0)), new Date(2026, 11, 25, 8, 0).getTime());
+});
+
+test("todas as fontes podem ser desligadas", async () => {
+  const nav = await browser();
+  const result = await collectNews({ enabledFeeds: [] });
+  assert.equal(nav.asked.length, 0);
+  assert.equal(result.sourceCount, 0);
+  nav.close();
+});
+
+test("link da Folha vai direto para a matéria, sem o contador de cliques", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, status: 200, text: async () => `<rss><channel><item><title>IA na escola</title><link>https://redir.folha.com.br/redir/online/tec/rss091/*https://www1.folha.uol.com.br/tec/ia.shtml</link><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>` });
+  try {
+    const { items } = await collectNews({ enabledFeeds: ["folha-tec"], youtubeChannels: [] });
+    assert.equal(items[0].url, "https://www1.folha.uol.com.br/tec/ia.shtml");
+  } finally { globalThis.fetch = original; }
+});
+
+test("português é reconhecido, inglês e espanhol não", () => {
+  assert.equal(looksPortuguese("A empresa não divulgou uma data para a atualização"), true);
+  assert.equal(looksPortuguese("The company did not announce a date for the update"), false);
+  assert.equal(looksPortuguese("La empresa lanzó una actualización para los modelos"), false);
+});
+
+test("fonte própria em português chega marcada na coleta", async () => {
+  const nav = await browser({ respond: () => rss([{ title: "A empresa não divulgou uma data para a atualização do modelo", url: "https://meu.teste/1" }]) });
+  const { items } = await collectNews({ enabledFeeds: [], youtubeChannels: [], customFeeds: [{ id: "custom-1", name: "Meu site", url: "https://meu.teste/feed", kind: "custom", enabled: true }] });
+  assert.equal(items[0].lang, "pt");
+  nav.close();
+});
+
+test("resumo do dia traz no máximo 2 notícias da mesma fonte quando há outras", () => {
+  const many = Array.from({ length: 8 }, (_, index) => story(`Anúncio ${"abcdefgh"[index].repeat(6)}`, { source: "Empresa", sourceId: "empresa" }));
+  const others = Array.from({ length: 6 }, (_, index) => story(`Outra ${"ijklmn"[index].repeat(6)}`, { source: `S${index}`, sourceId: `s${index}`, publishedAt: hoursAgo(5) }));
+  const picked = pickHighlights([...many, ...others]);
+  assert.equal(picked.length, 8);
+  assert.equal(picked.filter((item) => item.sourceId === "empresa").length, 2);
+});
+
+test("abrir o resumo de novo não chama a IA outra vez; refazer chama", async () => {
+  const items = [story("Destaque um")];
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: { ...withAi, digestEnabled: false }, [STORAGE_KEYS.snapshot]: { items, videos: [], generatedAt: new Date().toISOString() } }, respond: () => chat("Resumo") });
+  await nav.send({ type: "BUILD_DIGEST" });
+  await nav.send({ type: "BUILD_DIGEST" });
+  assert.equal(nav.asked.length, 1);
+  await nav.send({ type: "BUILD_DIGEST", force: true });
+  assert.equal(nav.asked.length, 2);
+  nav.close();
+});
+
+test("notícia com palavra silenciada não gera aviso", async () => {
+  let title = "Primeira notícia";
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: { ...onlyOpenAi, mutedTerms: ["cripto"] } }, respond: (url) => (url.includes("openai.com") ? rss([{ title, url: `https://openai.com/${title.length}` }]) : null) });
+  await nav.send({ type: "REFRESH_NOW" });
+  title = "Novo modelo para cripto";
+  await nav.background.refreshFeed({ reason: "scheduled" });
+  assert.equal(nav.notifications.length, 0);
+  nav.close();
+});
+
+test("com 500 salvos, o próximo é recusado e nada antigo some", async () => {
+  const full = Object.fromEntries(Array.from({ length: 500 }, (_, index) => { const item = story(`Salva ${index}`); return [item.id, { item, note: "minha", savedAt: hoursAgo(index + 1) }]; }));
+  const nav = await browser({ stored: { [STORAGE_KEYS.saved]: full } });
+  assert.match((await toggleSaved(story("A que não cabe"))).error, /Remova alguma/);
+  assert.deepEqual(Object.keys(await getSaved()).sort(), Object.keys(full).sort());
+  assert.deepEqual(await restoreBackup({ format: "central-ia-copia", settings: {}, saved: { x: { item: story("Outra que não cabe") } } }), { saved: 0, left: 1 });
+  nav.close();
+});
+
+test("restaurar completa o que falta sem trocar a anotação feita aqui, e pula entrada estragada", async () => {
+  const mine = story("Nos dois"), theirs = story("Só na cópia");
+  const nav = await browser();
+  await toggleSaved(mine);
+  await updateSaved(mine.id, { note: "escrita aqui" });
+  await restoreBackup({ format: "central-ia-copia", settings: {}, digests: [null], favorites: ["story-antiga"], saved: { a: null, b: { item: mine, note: "da cópia", collection: "Da cópia" }, c: { item: theirs, note: "da cópia" } } });
+  const saved = await getSaved();
+  assert.equal(saved[mine.id].note, "escrita aqui");
+  assert.equal(saved[mine.id].collection, "Da cópia");
+  assert.equal(saved[theirs.id].note, "da cópia");
+  assert.deepEqual((await buildBackup()).favorites, ["story-antiga"], "favorito antigo à espera sumiu da cópia");
+  nav.close();
+});
+
+test("campo vazio e fonte repetida não estragam os ajustes", () => {
+  assert.equal(normalizeSettings({ hours: "", refreshMinutes: null }).hours, normalizeSettings({}).hours);
+  assert.equal(normalizeSettings({ refreshMinutes: null }).refreshMinutes, normalizeSettings({}).refreshMinutes);
+  const repeated = [...Array.from({ length: 60 }, () => ({ url: "https://a.dev/feed" })), { url: "https://b.dev/feed" }];
+  assert.deepEqual(normalizeSettings({ customFeeds: repeated }).customFeeds.map((feed) => feed.url), ["https://a.dev/feed", "https://b.dev/feed"]);
+});
+
+test("endereço .com no texto não faz notícia em inglês passar por português", async () => {
+  const nav = await browser({ respond: () => rss([{ title: "New agents at example.com and docs.example.com for developers", url: "https://meu.teste/1" }]) });
+  const { items } = await collectNews({ enabledFeeds: [], youtubeChannels: [], customFeeds: [{ url: "https://meu.teste/feed", name: "Meu", id: "custom-1", kind: "custom", enabled: true }] });
+  assert.notEqual(items[0].lang, "pt");
+  nav.close();
+});
+
+test("tema em português no plural cai no assunto certo", () => {
+  const topic = (title) => clusterStoriesLocally([story(title)])[0].key;
+  assert.equal(topic("Empresas recebem investimento recorde"), "business");
+  assert.equal(topic("Novas ferramentas para programar"), "tools");
+});
+
+test("refazer o resumo com a IA fora do ar mantém o texto que já existia", async () => {
+  let down = false;
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: { ...withAi, digestEnabled: false }, [STORAGE_KEYS.snapshot]: { items: [story("Destaque")], videos: [], generatedAt: new Date().toISOString() } }, respond: () => (down ? new Response("{}", { status: 500 }) : chat("Texto bom")) });
+  await nav.send({ type: "BUILD_DIGEST" });
+  down = true;
+  assert.match((await nav.send({ type: "BUILD_DIGEST", force: true })).error, /anterior continua/);
+  assert.equal(nav.store.get(STORAGE_KEYS.digests)[0].text, "Texto bom");
+  nav.close();
+});
+
+test("apagar tudo enquanto a IA escreve o resumo não deixa nada voltar", async () => {
+  let release, started;
+  const gate = new Promise((resolve) => { release = resolve; }), asked = new Promise((resolve) => { started = resolve; });
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: { ...withAi, digestEnabled: false }, [STORAGE_KEYS.snapshot]: { items: [story("Destaque")], videos: [], generatedAt: new Date().toISOString() } }, respond: async () => { started(); await gate; return chat("Tarde demais"); } });
+  const building = nav.send({ type: "BUILD_DIGEST" });
+  await asked;
+  await nav.send({ type: "CLEAR_LOCAL_DATA" });
+  release();
+  await building;
+  assert.deepEqual([...nav.store.keys()], []);
+  nav.close();
+});
+
+test("fonte que falha é explicada em português, sem código técnico solto", async () => {
+  const nav = await browser({ respond: () => new Response("", { status: 503 }) });
+  const { errors } = await collectNews({ enabledFeeds: ["openai"], youtubeChannels: [] });
+  assert.equal(errors[0].message, "está com problema (erro 503)");
+  nav.close();
+});
+
+test("refazer o resumo sem IA ligada não apaga o texto que a IA já escreveu", async () => {
+  const items = [story("Destaque")];
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: { ...withAi, digestEnabled: false }, [STORAGE_KEYS.snapshot]: { items, videos: [], generatedAt: new Date().toISOString() } }, respond: () => chat("Texto pago") });
+  await nav.send({ type: "BUILD_DIGEST" });
+  await nav.send({ type: "SAVE_SETTINGS", settings: { apiKey: "", endpointUrl: "", model: "" } });
+  assert.match((await nav.send({ type: "BUILD_DIGEST", force: true })).error, /ligar uma IA.*modelo/);
+  assert.equal(nav.store.get(STORAGE_KEYS.digests)[0].text, "Texto pago");
+  nav.close();
+});
+
+test("ligar e desligar uma fonte não desfaz o que outra janela mudou", async () => {
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: { enabledFeeds: ["openai", "deepmind"], knownSources: SOURCE_IDS } } });
+  await nav.send({ type: "TOGGLE_SOURCE", ids: ["deepmind"], enabled: false });
+  const { settings } = await nav.send({ type: "TOGGLE_SOURCE", ids: ["google-ai", "openai"], enabled: true });
+  assert.deepEqual(settings.enabledFeeds.toSorted(), ["google-ai", "openai"]);
+  assert.equal("apiKey" in settings, false);
+  nav.close();
+});
+
+test("alarme com defeito não faz parecer que o ajuste não foi gravado", async () => {
+  const nav = await browser();
+  chrome.alarms.get = async () => { throw new Error("alarm failure"); };
+  const answer = await nav.send({ type: "SAVE_SETTINGS", settings: { theme: "dark" } });
+  assert.equal(answer.settings?.theme, "dark", answer.error);
+  nav.close();
+});
+
+// A limpeza pode cair entre a leitura e a gravação de cada etapa do fim da coleta.
+for (const [step, key] of [["avisos", STORAGE_KEYS.seen], ["fila", STORAGE_KEYS.stories]]) {
+  test(`apagar tudo no meio da etapa de ${step} não deixa nada voltar`, async () => {
+    const nav = await browser({ stored: { [STORAGE_KEYS.settings]: { ...withAi, ...onlyOpenAi } }, respond: (url) => (url.includes("openai.com") ? rss([{ title: "New model for everyone", url: "https://openai.com/m" }]) : null) });
+    const { get } = chrome.storage.local;
+    let cleared = null;
+    chrome.storage.local.get = async (name) => {
+      const value = await get(name);
+      if (name === key && !cleared) { cleared = nav.send({ type: "CLEAR_LOCAL_DATA" }); await cleared; }
+      return value;
+    };
+    await nav.send({ type: "REFRESH_NOW" });
+    assert.ok(cleared, "a limpeza não aconteceu no meio");
+    assert.deepEqual([...nav.store.keys()], []);
+    nav.close();
+  });
+}
+
+test("“investigate” não faz a notícia virar negócio; “investimento” faz", () => {
+  const topics = (title) => clusterStoriesLocally([story(title)]).map((group) => group.key ?? group.id);
+  assert.ok(!topics("Researchers investigate how a model reasons").includes("business"));
+  assert.ok(topics("Empresa anuncia investimento bilionário").includes("business"));
+  for (const title of ["Amazon está investindo na Anthropic", "Fundos investiram mais neste ano"]) assert.ok(topics(title).includes("business"), title);
+});
+
+test("notícia repetida em dois idiomas não perde o único resumo", () => {
+  const url = "https://exemplo.dev/mesma";
+  const [item] = dedupeAndMerge([story("Modelo novo chega ao Brasil", { url, lang: "pt", summary: "" }), story("New model arrives in Brazil", { url, lang: "en", summary: "The only summary." })]);
+  assert.equal(item.summary, "The only summary.");
+  // Chegando depois um resumo em português, o emprestado sai.
+  const [later] = dedupeAndMerge([story("Modelo novo chega ao Brasil", { url, lang: "pt", summary: "", priority: 3 }), story("New model arrives in Brazil", { url, lang: "en", summary: "The only summary.", priority: 2 }), story("Modelo chega", { url, lang: "pt", summary: "O resumo.", priority: 1 })]);
+  assert.equal(later.summary, "O resumo.");
+});
+
+test("apagar tudo com o alarme defeituoso ainda confirma que apagou", async () => {
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: withAi } });
+  chrome.alarms.get = async () => { throw new Error("alarm failure"); };
+  assert.deepEqual(await nav.send({ type: "CLEAR_LOCAL_DATA" }), { cleared: true });
+  assert.equal(nav.store.size, 0);
+  nav.close();
+});
+
+test("terminal: edições com o mesmo título em semanas diferentes ficam; a cópia do mesmo dia sai", async () => {
+  const title = "This Week in AI News";
+  const nav = await browser({ respond: (url) => (url.includes("openai.com") ? rss([{ title, url: "https://openai.com/a" }, { title, url: "https://openai.com/b", hours: 3 }, { title, url: "https://openai.com/c", hours: 170 }]) : null) });
+  const { itens } = await coletar({ horas: 336 });
+  assert.deepEqual(itens.map((item) => item.url), ["https://openai.com/a", "https://openai.com/c"]);
+  nav.close();
+});
+
+test("apoio: estouro do prazo não esconde o último valor visto", async () => {
+  let turn = 0;
+  await assert.rejects(ate(() => (turn++ ? new Promise(() => {}) : null), "botão", 300), /último: null/);
+});

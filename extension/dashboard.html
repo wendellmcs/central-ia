@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Central IA</title>
+  <link rel="icon" href="icons/icon32.png">
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="dashboard.css">
+  <script type="module" src="dashboard.js"></script>
+</head>
+<body>
+  <a class="pular" href="#conteudo">Pular para o conteúdo</a>
+  <div id="app" data-tela="lista">
+    <nav id="menu" aria-label="Seções"></nav>
+    <button id="cortina" type="button" aria-label="Fechar o menu" tabindex="-1"></button>
+    <main id="conteudo" tabindex="-1">
+      <section id="lista" aria-label="Lista de notícias">
+        <header id="lista-topo"></header>
+        <div id="lista-corpo" tabindex="-1"></div>
+      </section>
+      <article id="leitura" aria-label="Leitura" tabindex="-1"></article>
+      <section id="pagina" tabindex="-1" hidden></section>
+    </main>
+  </div>
+  <dialog id="dialogo" aria-labelledby="dialogo-titulo"></dialog>
+  <div id="aviso" role="status" popover="manual" hidden></div>
+  <noscript>Ative o JavaScript para usar a Central IA.</noscript>
+</body>
+</html>

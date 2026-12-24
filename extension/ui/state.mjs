@@ -1,0 +1,157 @@
+// O que a tela sabe e como escolhe o que mostrar. Nada aqui mexe no DOM.
+import { ALL_SOURCES, clusterStoriesLocally, isMuted } from "../sources.mjs";
+import { STORAGE_KEYS, listReadingItems, translationOf } from "../storage.mjs";
+
+export const state = {
+  data: null,
+  view: "hoje",
+  topic: "",
+  sort: "relevancia",
+  query: "",
+  selectedId: null,
+  // Marca da visita anterior, fixa enquanto a tela está aberta: "novas" não some só porque você olhou.
+  since: "",
+  refreshing: false,
+  originals: new Set(),
+};
+
+// Preenchido por dashboard.js: deixa os módulos de tela pedirem uma ação sem importar uns aos outros.
+export const app = {};
+
+export const VIEWS = {
+  hoje: { label: "Hoje", icon: "hoje" },
+  novas: { label: "Novas", icon: "novas" },
+  "nao-lidas": { label: "Não lidas", icon: "naoLida" },
+  salvos: { label: "Salvos", icon: "salvar" },
+  leituras: { label: "Análises da IA", icon: "leitura" },
+  resumo: { label: "Resumo do dia", icon: "resumo" },
+  videos: { label: "Vídeos", icon: "video" },
+};
+
+export const GROUPS = {
+  brasil: { label: "Brasil", test: (item) => item.lang === "pt" },
+  imprensa: { label: "Imprensa", test: (item) => item.kind === "press" },
+  oficial: { label: "Empresas de IA", test: (item) => item.kind === "official" },
+  comunidade: { label: "Comunidade", test: (item) => item.kind === "community" },
+  pesquisa: { label: "Pesquisa", test: (item) => item.kind === "research" },
+  codigo: { label: "Código aberto", test: (item) => item.kind === "open-source" },
+  minhas: { label: "Minhas fontes", test: (item) => item.kind === "custom" },
+};
+
+export const TOPICS = { models: "Modelos", tools: "Ferramentas", research: "Estudos", business: "Negócios", other: "Outros" };
+
+export const SORTS = { relevancia: "Relevância", recentes: "Mais recentes", comentadas: "Mais comentadas" };
+
+const KINDS = { official: "Oficial", press: "Imprensa", community: "Comunidade", research: "Pesquisa", "open-source": "Código aberto", custom: "Minha fonte", reading: "Análise guardada" };
+export const kindLabel = (item) => KINDS[item.kind] || "Notícia";
+
+const fold = (text) => String(text || "").toLocaleLowerCase("pt-BR").normalize("NFD").replace(/\p{M}/gu, "");
+
+// Título e resumo como a pessoa vê: em português quando há tradução, no original se ela pediu.
+export function shown(item) {
+  const translated = item.lang === "pt" || state.originals.has(item.id) ? null : translationOf(state.data.translations, item.id);
+  return { title: translated?.title || item.title, summary: translated?.summary || item.summary, translated: Boolean(translated?.title) };
+}
+
+export const isSaved = (id) => Boolean(state.data.saved[id]);
+export const isRead = (id) => state.data.readIds.includes(id);
+export const isNew = (item) => Boolean(state.since && item.arrivedAt > state.since);
+
+export function matchesQuery(item, query) {
+  const words = fold(query).split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const seen = shown(item);
+  const saved = state.data.saved[item.id];
+  const text = fold([item.title, item.summary, seen.title, seen.summary, item.source, saved?.note, saved?.collection].join(" "));
+  return words.every((word) => text.includes(word));
+}
+
+const byDate = (a, b) => String(b.publishedAt || "").localeCompare(String(a.publishedAt || ""));
+const buzz = (item) => (item.score || 0) + 2 * (item.comments || 0);
+
+export function feedItems() {
+  const { enabledFeeds, customFeeds, mutedTerms } = state.data.settings;
+  const active = new Set([...enabledFeeds, ...customFeeds.filter((feed) => feed.enabled).map((feed) => feed.id)]);
+  return state.data.snapshot.items.filter((item) => active.has(item.sourceId) && !isMuted(item, mutedTerms));
+}
+
+// O nome da coleção é livre e pode ter dois-pontos: só o primeiro separa.
+const splitView = (view) => { const [kind] = view.split(":"); return [kind, view.slice(kind.length + 1)]; };
+
+function viewItems(view) {
+  const [kind, name] = splitView(view);
+  const savedEntries = Object.values(state.data.saved);
+  if (kind === "salvos" || kind === "colecao") {
+    return savedEntries.filter((entry) => kind === "salvos" || entry.collection === name)
+      .sort((a, b) => b.savedAt.localeCompare(a.savedAt)).map((entry) => entry.item);
+  }
+  if (view === "leituras") return listReadingItems(state.data.readings, [...savedEntries.map((entry) => entry.item), ...state.data.snapshot.items]);
+  const items = feedItems();
+  if (view === "novas") return items.filter(isNew);
+  if (view === "nao-lidas") return items.filter((item) => !isRead(item.id) || item.id === state.selectedId);
+  if (kind === "grupo" && GROUPS[name]) return items.filter(GROUPS[name].test);
+  return items;
+}
+
+export const topicOf = (item) => clusterStoriesLocally([item])[0]?.key || "other";
+
+export function listItems() {
+  let items = viewItems(state.view).filter((item) => matchesQuery(item, state.query));
+  if (state.topic) items = items.filter((item) => topicOf(item) === state.topic);
+  if (state.sort === "recentes") return items.sort(byDate);
+  if (state.sort === "comentadas") return items.sort((a, b) => buzz(b) - buzz(a));
+  // O segundo plano já entrega por relevância, com o limite por fonte aplicado; salvos vêm do mais recente.
+  return items;
+}
+
+export function counts() {
+  const items = feedItems();
+  return {
+    hoje: items.length,
+    novas: items.filter(isNew).length,
+    "nao-lidas": items.filter((item) => !isRead(item.id)).length,
+    salvos: Object.keys(state.data.saved).length,
+    leituras: Object.values(state.data.readings).filter((reading) => reading.analysis).length,
+    videos: state.data.snapshot.videos.length,
+    ...Object.fromEntries(Object.entries(GROUPS).map(([id, group]) => [`grupo:${id}`, items.filter(group.test).length])),
+  };
+}
+
+export const collections = () => [...new Set(Object.values(state.data.saved).map((entry) => entry.collection).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR"));
+
+export function findItem(id) {
+  return state.data.snapshot.items.find((item) => item.id === id) || state.data.saved[id]?.item
+    || state.data.digests.flatMap((digest) => digest.items).find((item) => item.id === id)
+    || listReadingItems(state.data.readings).find((item) => item.id === id) || null;
+}
+
+export function viewLabel(view = state.view) {
+  const [kind, name] = splitView(view);
+  if (kind === "grupo") return GROUPS[name]?.label || "Hoje";
+  if (kind === "colecao") return name;
+  return VIEWS[kind]?.label || "Hoje";
+}
+
+export const sourceName = (id) => ALL_SOURCES.find((source) => source.id === id)?.name || state.data.settings.customFeeds.find((feed) => feed.id === id)?.name || id;
+
+const FIELD_BY_KEY = {
+  [STORAGE_KEYS.snapshot]: "snapshot", [STORAGE_KEYS.settings]: "settings", [STORAGE_KEYS.saved]: "saved", [STORAGE_KEYS.readIds]: "readIds",
+  [STORAGE_KEYS.translations]: "translations", [STORAGE_KEYS.stories]: "readings", [STORAGE_KEYS.digests]: "digests", [STORAGE_KEYS.weekLog]: "weekLog",
+  [STORAGE_KEYS.health]: "health", [STORAGE_KEYS.usage]: "usage",
+};
+
+// Mudou no armazenamento, muda na tela, venha da coleta automática ou de outra janela.
+// Chave removida não passa por aqui: só acontece ao apagar tudo, e a página recarrega.
+export function applyStorageChanges(changes) {
+  const touched = [];
+  for (const [key, { newValue }] of Object.entries(changes)) {
+    const field = FIELD_BY_KEY[key];
+    if (!field || !newValue) continue;
+    if (field === "settings") {
+      const { apiKey, ...settings } = newValue;
+      state.data.settings = { ...settings, hasKey: Boolean(apiKey) };
+    } else state.data[field] = newValue;
+    touched.push(field);
+  }
+  return touched;
+}

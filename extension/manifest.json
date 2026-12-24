@@ -1,0 +1,84 @@
+{
+  "manifest_version": 3,
+  "name": "Central IA: notícias de inteligência artificial",
+  "short_name": "Central IA",
+  "version": "1.0.0",
+  "description": "Notícias de IA do Brasil e do mundo em um só lugar, em português, com resumo do dia. Sem conta e sem rastreamento.",
+  "minimum_chrome_version": "123",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Abrir a Central IA",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "options_page": "dashboard.html#ajustes",
+  "side_panel": {
+    "default_path": "dashboard.html"
+  },
+  "background": {
+    "service_worker": "background.mjs",
+    "type": "module"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Alt+Shift+N" }
+    },
+    "abrir-painel": {
+      "suggested_key": { "default": "Alt+Shift+L" },
+      "description": "Abrir a Central IA no painel lateral"
+    }
+  },
+  "permissions": [
+    "alarms",
+    "declarativeNetRequestWithHostAccess",
+    "notifications",
+    "sidePanel",
+    "storage"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
+  "host_permissions": [
+    "https://feeds.folha.uol.com.br/*",
+    "https://canaltech.com.br/*",
+    "https://tecnoblog.net/*",
+    "https://g1.globo.com/*",
+    "https://olhardigital.com.br/*",
+    "https://mittechreview.com.br/*",
+    "https://www.showmetech.com.br/*",
+    "https://openai.com/*",
+    "https://blog.google/*",
+    "https://deepmind.google/*",
+    "https://huggingface.co/*",
+    "https://www.microsoft.com/*",
+    "https://blogs.nvidia.com/*",
+    "https://aws.amazon.com/*",
+    "https://mistral.ai/*",
+    "https://blog.github.com/*",
+    "https://techcrunch.com/*",
+    "https://www.theverge.com/*",
+    "https://arstechnica.com/*",
+    "https://www.wired.com/*",
+    "https://www.technologyreview.com/*",
+    "https://simonwillison.net/*",
+    "https://hn.algolia.com/*",
+    "https://lobste.rs/*",
+    "https://export.arxiv.org/*",
+    "https://api.github.com/*",
+    "https://www.youtube.com/*",
+    "https://www.youtube-nocookie.com/*"
+  ],
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https: http:; frame-src https://www.youtube-nocookie.com"
+  }
+}

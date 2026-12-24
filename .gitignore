@@ -1,0 +1,24 @@
+# Estado local do agente: guarda conversas, custos e caminhos desta maquina
+.claude/
+.sworn/
+
+# Segredos e configuracao local
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.crx
+
+# Saidas geradas: briefings, copias de seguranca e capturas de teste
+briefings/
+central-ia-*.json
+central-ia-*.md
+capturas/
+*.log
+
+node_modules/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

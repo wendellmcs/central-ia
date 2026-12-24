@@ -1,0 +1,425 @@
+// Prova em Chrome e Edge de verdade, clicando na tela. Uso:
+//   node extension/tests/navegador.mjs [chrome|edge] [--capturas <pasta>]
+// Fontes e IA são simuladas em um servidor local; nada sai do computador.
+import assert from "node:assert/strict";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { abrirNavegador, acharNavegador, ate, esperar, servidorFalso } from "./apoio/navegador-cdp.mjs";
+import { criarFontes } from "./apoio/fontes-falsas.mjs";
+
+const { values: { capturas: pastaCapturas }, positionals } = parseArgs({ allowPositionals: true, options: { capturas: { type: "string" } } });
+if (pastaCapturas === "") throw new Error("--capturas precisa do caminho de uma pasta.");
+const desconhecido = positionals.find((nome) => !["chrome", "edge"].includes(nome));
+if (desconhecido) throw new Error(`Navegador desconhecido: ${desconhecido}. Use chrome ou edge.`);
+const nomes = positionals.length ? positionals : ["chrome", "edge"];
+
+// O pedido de permissão abre uma janela do navegador que o teste não alcança. A cópia
+// de teste já nasce autorizada só para os endereços fictícios ".teste". Fica dentro do
+// perfil temporário, que some quando o navegador fecha.
+function copiaDeTeste(perfil) {
+  const pasta = join(perfil, "copia-da-extensao");
+  const origem = fileURLToPath(new URL("..", import.meta.url));
+  cpSync(origem, pasta, { recursive: true, filter: (item) => relative(origem, item).split(sep)[0] !== "tests" });
+  const caminho = join(pasta, "manifest.json");
+  const manifesto = JSON.parse(readFileSync(caminho, "utf8"));
+  manifesto.host_permissions.push("https://ia.teste/*", "https://blog.novo.teste/*", "https://exemplo.dev/*");
+  writeFileSync(caminho, JSON.stringify(manifesto));
+  return pasta;
+}
+
+async function provar(nome) {
+  const estado = {};
+  const servidor = await servidorFalso(criarFontes(estado));
+  let navegador;
+  try { navegador = await abrirNavegador({ nome, extensao: copiaDeTeste, porta: servidor.porta }); } catch (erro) { servidor.fechar(); throw erro; }
+  const resultados = [];
+  const caso = async (titulo, prova) => {
+    let erro = "";
+    try { await prova(); } catch (falha) { erro = falha.message.split("\n").slice(0, 6).join(" "); }
+    resultados.push(!erro);
+    console.log(`${nome}: ${erro ? "FALHA" : "ok   "} ${titulo}${erro ? `\n        ${erro}` : ""}`);
+    // Sem a tela aberta, os outros casos só repetiriam a mesma falha.
+    if (erro && resultados.length === 1) throw new Error("a tela não abriu");
+  };
+  try {
+    const p = await navegador.abrirPagina("dashboard.html");
+    const texto = (seletor) => p.avaliar(`return document.querySelector(${JSON.stringify(seletor)})?.innerText ?? null`);
+    const aparece = (seletor, trecho) => ate(async () => (await texto(seletor))?.includes(trecho), `"${trecho}" em ${seletor}`);
+    const some = (seletor, trecho) => ate(async () => (await texto(seletor))?.includes(trecho) === false, `"${trecho}" sair de ${seletor}`);
+    const guardado = (chave) => p.avaliar(`return (await chrome.storage.local.get("aiNews.${chave}"))["aiNews.${chave}"]`);
+    const ir = (view) => p.clicar(`#menu [data-view="${view}"]`);
+    const linhas = () => p.avaliar("return document.querySelectorAll('.linha').length");
+    const ativa = () => p.avaliar("return document.querySelector('.linha.ativa')?.dataset.id");
+    const abrirNoticia = async (trecho) => {
+      const id = await ate(() => p.avaliar(`return [...document.querySelectorAll(".linha-abrir")].find((n) => n.innerText.includes(${JSON.stringify(trecho)}))?.closest(".linha").dataset.id`), `notícia ${trecho}`);
+      await p.clicar(`.linha[data-id="${id}"] .linha-abrir`);
+    };
+
+    await caso("primeira abertura: boas-vindas e notícias sem configurar nada", async () => {
+      await aparece("#dialogo", "Bem-vindo");
+      await p.clicar("#comecar");
+      await aparece("#lista-corpo", "Notícia oficial da rodada 1");
+      await ate(async () => (await guardado("settings"))?.onboarded, "boas-vindas gravadas");
+    }).catch((erro) => { console.log(p.erros); throw erro; });
+    await caso("topo sem domínio de uma fonte (defeito 11)", async () => {
+      const fontes = await p.avaliar(`return [...document.querySelectorAll(".linha .fonte")].slice(0, 6).map((n) => n.innerText)`);
+      assert.ok(fontes.filter((fonte) => fonte.startsWith("AWS")).length <= 3, fontes.join(", "));
+    });
+    await caso("ajuste grava sozinho, sem IA configurada (defeito 1)", async () => {
+      await ir("ajustes");
+      await p.clicar("#sec-aparencia input[value=dark]");
+      await ate(async () => (await guardado("settings")).theme === "dark", "tema gravado");
+      await ate(() => p.avaliar("return document.documentElement.dataset.theme === 'dark'"), "tema aplicado");
+      assert.equal(await p.avaliar("return getComputedStyle(document.body).backgroundColor"), "rgb(20, 20, 18)");
+      await p.clicar("#sec-aparencia input[value=system]");
+    });
+    await caso("coleta automática aparece na tela aberta (defeito 5)", async () => {
+      await ir("hoje");
+      estado.rodada = 2;
+      await p.avaliar(`await chrome.alarms.create("ai-news-refresh", { when: Date.now(), periodInMinutes: 30 })`);
+      await aparece("#lista-corpo", "rodada 2");
+    });
+    await caso("alarme não é recriado a cada mudança (defeito 6)", async () => {
+      const quando = () => p.avaliar(`return (await chrome.alarms.get("ai-news-refresh")).scheduledTime`);
+      const antes = await quando();
+      await p.avaliar(`await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: { readingSize: "normal" } })`);
+      assert.equal(await quando(), antes);
+    });
+    await caso("abrir notícia marca como lida e mostra a leitura", async () => {
+      await abrirNoticia("escolas públicas");
+      await aparece("#leitura", "O governo publicou as regras");
+      await ate(async () => (await guardado("readIds"))?.length, "lida gravada");
+    });
+    await caso("salvar, coleção e anotação ficam guardadas", async () => {
+      await p.clicar("#salvar");
+      await aparece("#leitura", "Nos seus salvos");
+      await p.digitar("#colecao", "Trabalho");
+      await p.avaliar("document.activeElement.blur()");
+      await ate(async () => Object.values(await guardado("saved"))[0]?.collection === "Trabalho", "coleção");
+      await p.digitar("#anotacao", "ler com calma");
+      await p.avaliar("document.activeElement.blur()");
+      await ate(async () => { const [salvo] = Object.values(await guardado("saved")); return salvo?.note === "ler com calma" && salvo.collection === "Trabalho"; }, "nota sem perder a coleção");
+      await aparece("#menu", "Trabalho");
+    });
+    await caso("salva continua depois de sair da lista (defeito 4)", async () => {
+      await p.avaliar(`const { "aiNews.snapshot": s } = await chrome.storage.local.get("aiNews.snapshot"); s.items = s.items.filter((i) => !i.title.includes("escolas")); await chrome.storage.local.set({ "aiNews.snapshot": s })`);
+      await ir("salvos");
+      await aparece("#lista-corpo", "escolas públicas");
+    });
+    await caso("busca encontra, limpa e avisa quando não acha", async () => {
+      await ir("hoje");
+      await p.digitar("#busca", "inference");
+      await ate(async () => (await linhas()) === 1, "um resultado");
+      await p.digitar("#busca", "zzzz");
+      await aparece("#lista-corpo", "Nada encontrado");
+      await p.clicar("#lista-corpo .botao");
+      await ate(async () => (await linhas()) > 3, "lista de volta");
+    });
+    await caso("atalhos J, K, / e ?", async () => {
+      await p.avaliar("document.activeElement.blur()");
+      await p.tecla("j");
+      const primeira = await ate(ativa, "seleção");
+      await p.tecla("j");
+      await ate(async () => (await ativa()) !== primeira, "próxima");
+      await p.tecla("k");
+      await ate(async () => (await ativa()) === primeira, "anterior");
+      await p.tecla("?");
+      await aparece("#dialogo", "Próxima notícia");
+      await p.clicar("#dialogo [aria-label=Fechar]");
+      await p.tecla("/");
+      assert.equal(await p.avaliar("return document.activeElement.id"), "busca");
+      await p.tecla("Escape");
+    });
+    await caso("texto completo: só o texto, sem código da página", async () => {
+      await abrirNoticia("rodada 2");
+      await p.clicar("#ler-tudo");
+      await aparece("#texto-completo", "Paragraph 4");
+      assert.equal(await p.avaliar("return document.activeElement.id"), "texto-completo", "o teclado não pode se perder quando o botão some");
+      const lido = await texto("#texto-completo");
+      assert.ok(!/menu|lixo relacionado/.test(lido), lido);
+      assert.equal(await p.avaliar("return window.invadido ?? document.querySelectorAll('#leitura script, #leitura [onclick]').length"), 0);
+    });
+    await caso("sem IA, pedir análise explica o que falta", async () => {
+      await p.clicar("#analisar");
+      await aparece("#aviso", "ligar uma IA");
+    });
+    await caso("conectar IA com chave: testa, grava e não mostra a chave (defeito 10)", async () => {
+      await ir("ajustes");
+      await p.digitar("#ia-endereco", "https://ia.teste/v1");
+      await p.digitar("#ia-chave", "chave-de-teste");
+      await p.digitar("#ia-modelo", "modelo-teste");
+      await p.clicar("#ia-conectar");
+      await aparece("#ia-situacao", "Conectada: modelo-teste");
+      assert.equal(await p.avaliar("return document.querySelector('#ia-chave').value"), "");
+      assert.ok(!(await p.avaliar("return document.documentElement.outerHTML")).includes("chave-de-teste"));
+      assert.ok(!JSON.stringify(await p.avaliar(`return await chrome.runtime.sendMessage({ type: "GET_STATE" })`)).includes("chave-de-teste"));
+    });
+    await caso("trocar de empresa não leva a chave antiga", async () => {
+      const antes = servidor.pedidos.length;
+      await p.digitar("#ia-endereco", "https://blog.novo.teste/v1");
+      await p.clicar("#ia-conectar");
+      await aparece("#ia-situacao", "Cole a chave");
+      assert.ok(!servidor.pedidos.slice(antes).some((pedido) => pedido.cabecalhos.authorization));
+    });
+    await caso("com chave, a lista chega traduzida e a busca usa a tradução (defeito 7)", async () => {
+      await ir("hoje");
+      await p.clicar("#atualizar");
+      await aparece("#lista-corpo", "Girassol traduzido");
+      await p.digitar("#busca", "girassol");
+      await ate(async () => (await linhas()) > 0, "busca na tradução");
+      await ir("novas");
+      await ir("hoje");
+      assert.equal(await p.avaliar("return document.querySelector('#busca').value"), "");
+    });
+    await caso("notícia só com título não é analisada sem ler a matéria", async () => {
+      await abrirNoticia("Girassol traduzido 0");
+      const antes = estado.chamadasIa;
+      estado.materiaFora = true;
+      await p.clicar("#analisar");
+      await aparece("#aviso", "quase só com o título");
+      assert.equal(estado.chamadasIa, antes, "a IA não pode ser chamada sem conteúdo");
+      assert.equal(await texto("#analise"), null);
+      estado.materiaFora = false;
+      estado.materiaCurta = true;
+      await p.clicar("#analisar");
+      await aparece("#aviso", "não entregou o texto");
+      assert.equal(estado.chamadasIa, antes, "aviso de cookies não é matéria");
+      estado.materiaCurta = false;
+      await p.clicar("#analisar");
+      await aparece("#analise", "Análise");
+      assert.match(estado.ultimaPergunta, /Engine detail 4/);
+      await aparece("#texto-completo", "Engine detail 4");
+    });
+    await caso("análise da IA e refazer de verdade (defeito 3)", async () => {
+      await p.clicar(".linha-abrir");
+      await p.clicar("#analisar");
+      const primeira = await ate(async () => (await texto("#analise"))?.match(/Análise \d+/)?.[0], "análise");
+      await p.clicar("#analisar");
+      await ate(async () => { const atual = (await texto("#analise"))?.match(/Análise \d+/)?.[0]; return atual && atual !== primeira; }, "análise refeita");
+    });
+    await caso("perguntar à IA", async () => {
+      await ir("perguntar");
+      await p.digitar("#pergunta", "O que saiu hoje?");
+      await p.tecla("Enter");
+      await aparece(".conversa", "Resposta simulada");
+    });
+    await caso("Enter duas vezes faz uma pergunta só", async () => {
+      const antes = estado.chamadasIa;
+      await p.avaliar(`const campo = document.querySelector("#pergunta"); campo.value = "E amanhã?"; for (let n = 0; n < 2; n += 1) campo.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))`);
+      await ate(async () => (await p.avaliar("return document.querySelectorAll('.conversa > li').length")) === 2 && !(await texto(".conversa")).includes("Lendo"), "segunda resposta");
+      assert.equal(estado.chamadasIa, antes + 1);
+    });
+    await caso("resumo do dia", async () => {
+      await ir("resumo");
+      if (await p.avaliar("return Boolean(document.querySelector('#criar-resumo'))")) await p.clicar("#criar-resumo");
+      else await p.clicar("#pagina .acoes .botao");
+      await aparece("#pagina", "Resposta simulada");
+      await aparece("#pagina", "Notícias usadas");
+    });
+    await caso("com resumo só de ontem, dá para criar o de hoje", async () => {
+      await p.avaliar(`const { "aiNews.digests": d } = await chrome.storage.local.get("aiNews.digests"); await chrome.storage.local.set({ "aiNews.digests": [{ ...d[0], date: "2020-01-02" }] })`);
+      await aparece("#pagina", "Criar o resumo de hoje");
+      await p.clicar("#criar-resumo");
+      await ate(async () => (await guardado("digests")).length === 2, "resumo de hoje gravado");
+    });
+    await caso("lista de fontes: a que a Central já traz é religada, não duplicada", async () => {
+      const lido = await p.avaliar(`const { fromOpml, toOpml } = await import(chrome.runtime.getURL("ui/files.mjs")); const lista = toOpml({ enabledFeeds: ["openai"], customFeeds: [{ name: "Meu & seu", url: "https://a.dev/feed?x=1&y=2" }] }); const tentar = (texto) => { try { fromOpml(texto); return ""; } catch (falha) { return falha.message; } }; return { ...fromOpml(lista), erro: tentar("<html/>"), pelaMetade: tentar(lista.slice(0, lista.indexOf("</body>"))), outroTipo: tentar('{"a":1}') }`);
+      assert.deepEqual(lido.known, ["openai"]);
+      assert.deepEqual(lido.feeds, [{ url: "https://a.dev/feed?x=1&y=2", name: "Meu & seu" }]);
+      assert.match(lido.erro, /não é uma lista de fontes/);
+      assert.match(lido.pelaMetade, /danificado/);
+      assert.match(lido.outroTipo, /não é uma lista de fontes/);
+    });
+    await caso("matéria inteira dentro de uma citação é lida, sem repetir trecho", async () => {
+      const blocos = await p.avaliar(`const { extractArticle } = await import(chrome.runtime.getURL("ui/article.mjs")); return extractArticle("<blockquote>" + [1, 2, 3, 4].map((n) => "<p>Parágrafo " + n + " com texto suficiente para ser o corpo de uma matéria de verdade, sem repetição.</p>").join("") + "</blockquote>")`);
+      assert.deepEqual(blocos.map((bloco) => bloco.text.slice(0, 11)), ["Parágrafo 1", "Parágrafo 2", "Parágrafo 3", "Parágrafo 4"]);
+    });
+    await caso("texto completo mantém código, subtítulos e tabelas legíveis", async () => {
+      const frase = "Esta frase existe para o corpo da matéria ter texto corrido de sobra para ser reconhecido.";
+      const html = `<article><p>${frase}</p><p>${frase}</p><p>${frase}</p><h5>Limitações</h5><ul><li>Modelos<ul><li>GPT</li><li>Claude</li></ul></li><li>Rode:<pre>def f():\n  return 1</pre></li></ul><pre>\n  a: 1\n  b: 2\n</pre><pre><code><div>um</div><div>  dois</div></code></pre><table><tr><td><img></td><td><img></td></tr><tr><td>Preço</td><td>10</td></tr></table><table><tr><td><h2>Título na tabela</h2><p>Parágrafo um.</p><p>Parágrafo dois.</p></td></tr></table></article>`;
+      const blocos = await p.avaliar(`const { extractArticle } = await import(chrome.runtime.getURL("ui/article.mjs")); return extractArticle(${JSON.stringify(html)}).slice(3).map(({ tag, text }) => [tag, text])`);
+      assert.deepEqual(blocos, [["h4", "Limitações"], ["li", "Modelos GPT Claude"], ["li", "Rode:"], ["pre", "def f():\n  return 1"], ["pre", "  a: 1\n  b: 2"], ["pre", "um\n  dois"], ["p", "Preço · 10"], ["h2", "Título na tabela"], ["p", "Parágrafo um."], ["p", "Parágrafo dois."]]);
+    });
+    await caso("texto completo não repete código, não troca a ordem nem perde texto solto e números", async () => {
+      const frase = "Esta frase existe para o corpo da matéria ter texto corrido de sobra para ser reconhecido.";
+      const html = `<article><p>${frase}</p><p>${frase}</p><p>${frase}</p><pre><code><table><tr><td><pre>1\n2</pre></td><td><pre>def f():\n  return 1</pre></td></tr></table></code></pre><table><tr><td>GPT-5</td><td><p>Rápido.</p><p>Barato.</p></td></tr></table><ul><li>Rode:<pre>npm install</pre>Depois reinicie.</li></ul><p>A saída é:</p><pre>1 0 0\n0 1 0</pre><pre>1024</pre></article>`;
+      const blocos = await p.avaliar(`const { extractArticle } = await import(chrome.runtime.getURL("ui/article.mjs")); return extractArticle(${JSON.stringify(html)}).slice(3).map(({ tag, text }) => [tag, text])`);
+      assert.deepEqual(blocos, [["pre", "def f():\n  return 1"], ["p", "GPT-5"], ["p", "Rápido."], ["p", "Barato."], ["li", "Rode:"], ["pre", "npm install"], ["p", "Depois reinicie."], ["p", "A saída é:"], ["pre", "1 0 0\n0 1 0"], ["pre", "1024"]]);
+    });
+    await caso("pergunta com sigla minúscula acha a notícia certa; IA desligada no meio da tradução não vira erro", async () => {
+      const outra = await navegador.abrirPagina("dashboard.html");
+      const lido = await outra.avaliar(`const { state } = await import(chrome.runtime.getURL("ui/state.mjs")); while (!state.data) await new Promise((r) => setTimeout(r, 50));
+        const { contextFor } = await import(chrome.runtime.getURL("ui/pages.mjs")); const { translateFeed } = await import(chrome.runtime.getURL("ui/ai.mjs"));
+        const molde = state.data.snapshot.items[0]; const criar = (title, n) => ({ ...molde, id: "t" + n, lang: "en", title, summary: "Text" });
+        const antes = state.data.snapshot; state.data.snapshot = { ...antes, items: [...Array(40)].map((_, n) => criar("PHP e mídia " + n, n)).concat(criar("HP mostra notebook", 40)) };
+        const achou = contextFor("o que a hp fez no dia?")[0].title;
+        globalThis.Translator = { availability: async () => "available", create: async () => ({ translate: async () => { state.data.settings.browserAi = false; return "Texto"; }, destroy() {} }) };
+        Object.assign(state.data.settings, { browserAi: true, autoTranslate: true }); state.data.translations = {};
+        let falha = ""; try { await translateFeed(); } catch (erro) { falha = erro.message; }
+        return { achou, falha }`).finally(outra.fechar);
+      assert.deepEqual(lido, { achou: "HP mostra notebook", falha: "" });
+    });
+    await caso("IA grátis com tudo baixado: painel sem sobras na tela", async () => {
+      const outra = await navegador.abrirPagina("dashboard.html");
+      const lido = await outra.avaliar(`const { state } = await import(chrome.runtime.getURL("ui/state.mjs")); while (!state.data) await new Promise((r) => setTimeout(r, 50));
+        const pronto = { availability: async () => "available" }; Object.assign(globalThis, { Translator: pronto, Summarizer: pronto, LanguageModel: pronto }); state.data.settings.browserAi = true;
+        const { freeAiPanel } = await import(chrome.runtime.getURL("ui/settings.mjs")); const painel = freeAiPanel(); await new Promise((r) => setTimeout(r, 300));
+        return { texto: painel.textContent, soltos: [...painel.childNodes].filter((n) => n.nodeType === 3).map((n) => n.data) }`).finally(outra.fechar);
+      assert.match(lido.texto, /ligado/);
+      assert.deepEqual(lido.soltos, []);
+    });
+    await caso("sem resposta das fontes, “Não lidas” mostra o erro, não “Você leu tudo”", async () => {
+      const antes = await guardado("snapshot");
+      await p.avaliar(`await chrome.storage.local.set({ "aiNews.snapshot": { items: [], videos: [], status: "error" } })`);
+      await ir("nao-lidas");
+      await aparece("#lista-corpo", "As fontes não responderam");
+      await p.avaliar(`await chrome.storage.local.set({ "aiNews.snapshot": ${JSON.stringify(antes)} })`);
+      await aparece("#lista-corpo", "AWS");
+    });
+    await caso("vídeo só carrega depois do clique, e com identificação para o YouTube (defeito 9)", async () => {
+      await ir("videos");
+      await aparece("#pagina", "Canal Teste");
+      assert.ok(!servidor.pedidos.some((pedido) => pedido.host.endsWith("youtube-nocookie.com")));
+      await p.clicar(".video-quadro");
+      const pedido = await ate(() => servidor.pedidos.find((atual) => atual.host.endsWith("youtube-nocookie.com") && atual.url.startsWith("/embed/")), "player");
+      assert.equal(pedido.cabecalhos.referer, `https://${navegador.idExtensao}.chromiumapp.org/`);
+    });
+    await caso("adicionar e remover fonte própria", async () => {
+      await ir("ajustes");
+      await p.digitar("#nova-fonte", "blog.novo.teste");
+      await p.clicar("#adicionar-fonte");
+      await aparece("#sec-fontes", "Blog Novo");
+      await p.clicar("[aria-label='Remover Blog Novo']");
+      await some("#sec-fontes", "Blog Novo");
+    });
+    await caso("ajuste que não grava volta só o controle, sem apagar o que está digitado", async () => {
+      await p.digitar("#ia-chave", "rascunho-de-teste");
+      const antes = await p.avaliar(`const { sendMessage } = chrome.runtime; window.devolver = () => { chrome.runtime.sendMessage = sendMessage; }; chrome.runtime.sendMessage = async () => ({ error: "Falha simulada" }); return document.querySelector("#aj-badge").checked`);
+      try {
+        await p.clicar("#aj-badge");
+        await aparece("#aviso", "Falha simulada");
+        assert.equal(await p.avaliar("return document.querySelector('#aj-badge').checked"), antes);
+      } finally { await p.avaliar("window.devolver()"); }
+      await p.clicar("#fonte-openai");
+      await ate(async () => !(await guardado("settings")).enabledFeeds.includes("openai"), "fonte desligada");
+      await p.clicar("#fonte-openai");
+      await ate(async () => (await guardado("settings")).enabledFeeds.includes("openai"), "fonte ligada");
+      assert.equal(await p.avaliar("return document.querySelector('#ia-chave').value"), "rascunho-de-teste");
+    });
+    await caso("cliques seguidos com falha no primeiro deixam na tela o que foi gravado", async () => {
+      const lido = await p.avaliar(`const { sendMessage } = chrome.runtime; let vez = 0;
+        chrome.runtime.sendMessage = (mensagem) => (++vez === 1 ? new Promise((r) => setTimeout(r, 300, { error: "Falha simulada" })) : sendMessage.call(chrome.runtime, mensagem));
+        const espera = (ms) => new Promise((r) => setTimeout(r, ms)); const fonte = document.querySelector("#fonte-openai"); const inicio = fonte.checked;
+        try { fonte.click(); fonte.click(); await espera(600); const fonteFinal = document.querySelector("#fonte-openai").checked;
+          vez = 0; const antes = document.querySelector("[name=theme]:checked").value; document.querySelector("[name=theme][value=light]").click(); document.querySelector("[name=theme][value=dark]").click(); await espera(600);
+          const tema = document.querySelector("[name=theme]:checked").value; document.querySelector("[name=theme][value=" + antes + "]").click(); await espera(300); return { inicio, fonteFinal, tema }; } finally { chrome.runtime.sendMessage = sendMessage; }`);
+      assert.equal(lido.fonteFinal, lido.inicio);
+      assert.equal(lido.tema, "dark");
+    });
+    await caso("mudança de outra janela aparece assim que o rascunho some", async () => {
+      await p.avaliar("document.querySelector('#ia-chave').value = ''");
+      await p.digitar("#novo-mutedTerms", "x");
+      const antes = await p.avaliar(`const antes = document.querySelector("#aj-badge").checked; document.hasFocus = () => false; const { "aiNews.settings": s } = await chrome.storage.local.get("aiNews.settings"); await chrome.storage.local.set({ "aiNews.settings": { ...s, badge: !antes } }); await new Promise((r) => setTimeout(r, 300)); delete document.hasFocus; return antes`);
+      assert.equal(await p.avaliar("return document.querySelector('#novo-mutedTerms').value"), "x");
+      await p.avaliar("const n = document.querySelector('#novo-mutedTerms'); n.value = ''; n.dispatchEvent(new Event('input', { bubbles: true }))");
+      await ate(() => p.avaliar(`return document.querySelector("#aj-badge").checked === ${!antes}`), "controle atualizado");
+    });
+    await caso("empresa que recusa o pedido de modelos aparece como recusa", async () => {
+      await p.avaliar(`document.querySelector("#ia-endereco").value = "https://ia.teste/v1"; document.querySelector("#ia-chave").value = "k"; document.querySelector("#ia-modelo").value = ""; window.buscaReal = window.fetch; window.fetch = async () => new Response('{"error":"x"}', { status: 402 })`);
+      try { await p.clicar("#ia-conectar"); await aparece("#ia-situacao", "erro 402"); } finally { await p.avaliar("window.fetch = window.buscaReal"); }
+    });
+    await caso("silenciar palavra tira da lista", async () => {
+      await p.digitar("#novo-mutedTerms", "Bedrock");
+      await p.tecla("Enter");
+      await aparece("#sec-silenciados .termos", "Bedrock");
+      await ir("hoje");
+      await ate(async () => { const fontes = await p.avaliar("return [...document.querySelectorAll('.linha .fonte')].map((n) => n.innerText).join()"); return fontes.includes("Tecnoblog") && !fontes.includes("AWS"); }, "AWS fora e o resto na lista");
+    });
+    await caso("cópia de segurança sem chave nem endereço", async () => {
+      const copia = await p.avaliar(`return JSON.stringify(await (await import(chrome.runtime.getURL("storage.mjs"))).buildBackup())`);
+      assert.ok(copia.includes("escolas") && !copia.includes("chave-de-teste") && !copia.includes("ia.teste"));
+    });
+    await caso("opções do navegador abrem direto nos ajustes", async () => {
+      const opcoes = await p.avaliar("return chrome.runtime.getManifest().options_page");
+      const outra = await navegador.abrirPagina(opcoes);
+      await ate(() => outra.avaliar("return document.querySelector('#pagina h1')?.innerText === 'Ajustes'"), "ajustes");
+      assert.deepEqual(outra.erros, []);
+      await outra.fechar();
+    });
+    await caso("sem rolagem lateral de 320 a 1440 px, e uma coluna no painel", async () => {
+      const abrir = (view) => p.avaliar(`document.querySelector('#menu [data-view="${view}"]').click()`);
+      const sobras = [];
+      for (const largura of [320, 380, 720, 900, 1440]) {
+        await p.tamanho(largura, 900);
+        for (const view of ["hoje", "resumo", "videos", "ajustes", "perguntar"]) {
+          await abrir(view);
+          const sobra = await p.avaliar(`return Math.max(...[document.documentElement, ...document.querySelectorAll("#pagina, #lista-corpo, #leitura, #lista-topo")].map((n) => n.scrollWidth - n.clientWidth))`);
+          if (sobra > 0) sobras.push(`${view} em ${largura}px: ${sobra}px`);
+        }
+      }
+      assert.deepEqual(sobras, []);
+      await p.tamanho(380, 800);
+      await abrir("hoje");
+      await p.clicar(".linha-abrir");
+      await ate(() => p.avaliar("return getComputedStyle(document.querySelector('#lista')).display === 'none'"), "só a leitura");
+      await p.clicar(".voltar");
+      await ate(() => p.avaliar("return getComputedStyle(document.querySelector('#leitura')).display === 'none'"), "só a lista");
+      await p.clicar("#abrir-menu");
+      await esperar(350);
+      await ir("hoje");
+    });
+    await p.tamanho(1440, 900);
+    await caso("alvos de clique com 24 px e controles com nome", async () => {
+      for (const view of ["hoje", "ajustes", "perguntar"]) {
+        await p.avaliar(`document.querySelector('#menu [data-view="${view}"]').click()`);
+        const ruins = await p.avaliar(`return [...document.querySelectorAll("button, select, input, #leitura .botao")].filter((n) => n.checkVisibility() && n.id !== "cortina").filter((n) => { const r = (n.closest("label") || n).getBoundingClientRect(); const nome = n.getAttribute("aria-label") || n.innerText || n.closest("label")?.innerText; return r.height < 24 || r.width < 24 || !nome; }).map((n) => n.outerHTML.slice(0, 120))`);
+        assert.deepEqual(ruins, [], `${view}: ${ruins.join(" ")}`);
+      }
+    });
+    if (pastaCapturas) await fotografar(p, nome);
+    await caso("apagar tudo e voltar a funcionar (defeito 2)", async () => {
+      await ir("ajustes");
+      await p.clicar("#apagar-tudo");
+      estado.rodada = 3;
+      await p.clicar("#confirmar-apagar");
+      await aparece("#dialogo", "Bem-vindo");
+      await p.clicar("#comecar");
+      await aparece("#lista-corpo", "rodada 3");
+      assert.equal((await guardado("settings"))?.apiKey || "", "");
+      assert.deepEqual(Object.keys(await guardado("saved") || {}), []);
+    });
+    await caso("nenhum erro no console", async () => assert.deepEqual(p.erros, []));
+  } finally {
+    try { await navegador.fechar(); } finally { servidor.fechar(); }
+  }
+  return resultados;
+}
+
+async function fotografar(p, nome) {
+  mkdirSync(pastaCapturas, { recursive: true });
+  for (const tema of ["light", "dark"]) {
+    await p.tema(tema);
+    for (const largura of [380, 900, 1440]) {
+      await p.tamanho(largura, 900);
+      for (const view of ["hoje", "resumo", "ajustes"]) {
+        await p.avaliar(`document.querySelector('#menu [data-view="${view}"]').click(); if ("${view}" === "hoje" && ${largura} > 720) document.querySelector(".linha-abrir").click(); document.querySelector("#aviso").hidden = true`);
+        await esperar(250);
+        writeFileSync(join(pastaCapturas, `${nome}-${view}-${largura}-${tema}.png`), await p.capturar());
+      }
+    }
+  }
+  await p.tamanho(1440, 900);
+}
+
+// Cada navegador tem servidor e perfil próprios: podem rodar juntos.
+const placares = await Promise.all(nomes.map(async (nome) => {
+  try {
+    if (!acharNavegador(nome)) { console.log(`${nome}: NÃO RODOU, navegador não instalado`); return false; }
+    const resultados = await provar(nome);
+    console.log(`${nome}: ${resultados.filter(Boolean).length} de ${resultados.length}`);
+    return resultados.every(Boolean);
+  } catch (erro) { console.log(`${nome}: PAROU, ${erro.message}`); return false; }
+}));
+process.exitCode = placares.every(Boolean) ? 0 : 1;

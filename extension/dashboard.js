@@ -1,0 +1,272 @@
+// Liga as partes da tela: navegação, atalhos e o que muda no armazenamento.
+import { mentionsTerm } from "./sources.mjs";
+import { STORAGE_KEYS } from "./storage.mjs";
+import { app, applyStorageChanges, findItem, isRead, sourceName, state } from "./ui/state.mjs";
+import { busy, button, el, iconButton, plural, send, toast } from "./ui/dom.mjs";
+import { renderMenu } from "./ui/menu.mjs";
+import { renderList, renderListHeader, scrollToSelected, visibleIds } from "./ui/list.mjs";
+import { renderReader } from "./ui/reader.mjs";
+import { askPage, digestPage, showDigest, videosPage } from "./ui/pages.mjs";
+import { goTo, redraw, settingsPage } from "./ui/settings.mjs";
+import { translateFeed } from "./ui/ai.mjs";
+import { stopSpeaking } from "./ui/voice.mjs";
+import { welcome } from "./ui/welcome.mjs";
+
+const PAGES = { resumo: digestPage, videos: videosPage, perguntar: askPage, ajustes: settingsPage };
+const root = document.getElementById("app");
+const page = document.getElementById("pagina");
+const dialog = document.getElementById("dialogo");
+const isPage = () => Object.hasOwn(PAGES, state.view);
+
+let normalWindow = null;
+let inTab = true;
+
+function drawPage() {
+  const { scrollTop } = page;
+  const typed = document.getElementById("pergunta")?.value;
+  const focusId = page.contains(document.activeElement) ? document.activeElement.id : "";
+  page.replaceChildren(...PAGES[state.view]());
+  page.scrollTop = scrollTop;
+  if (typed && state.view === "perguntar") document.getElementById("pergunta").value = typed;
+  if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
+}
+
+function layout() {
+  document.getElementById("lista").hidden = isPage();
+  document.getElementById("leitura").hidden = isPage();
+  page.hidden = !isPage();
+  if (isPage()) root.dataset.tela = "pagina"; else if (root.dataset.tela === "pagina") root.dataset.tela = "lista";
+}
+
+app.render = () => {
+  renderMenu();
+  layout();
+  if (isPage()) { drawPage(); return; }
+  renderList();
+  renderReader();
+};
+
+app.go = (view, section) => {
+  stopSpeaking();
+  const changed = state.view !== view;
+  state.view = view;
+  root.classList.remove("menu-aberto");
+  if (!isPage()) { state.query = ""; state.topic = ""; root.dataset.tela = "lista"; }
+  layout();
+  if (!isPage()) renderListHeader();
+  app.render();
+  if (changed) { page.scrollTop = 0; document.getElementById("lista-corpo").scrollTop = 0; }
+  if (section) goTo(section);
+  else if (changed) (isPage() ? page : document.getElementById("lista-corpo")).focus({ preventScroll: true });
+};
+
+// Mostra o erro e diz se deu certo: ninguém anuncia sucesso do que não gravou.
+const quiet = (promise) => promise.then(() => true, (error) => { toast(error.message); return false; });
+
+app.select = (id, { open = false } = {}) => {
+  if (state.selectedId !== id) stopSpeaking();
+  state.selectedId = id;
+  if (open) root.dataset.tela = "leitura";
+  if (!isRead(id)) { state.data.readIds = [...state.data.readIds, id]; quiet(send("MARK_READ", { ids: [id] })).then((ok) => { if (!ok) { state.data.readIds = state.data.readIds.filter((entry) => entry !== id); app.render(); } }); }
+  app.render();
+  scrollToSelected();
+  if (open && matchMedia("(max-width: 720px)").matches) document.getElementById("leitura").focus({ preventScroll: true });
+};
+
+app.back = () => {
+  root.dataset.tela = "lista";
+  document.querySelector(".linha.ativa .linha-abrir")?.focus();
+};
+
+app.toggleSaved = async (item) => {
+  const before = state.data.saved[item.id];
+  if (!await quiet(send("TOGGLE_SAVED", { item }))) return;
+  if (before) toast("Removida dos salvos", { label: "Desfazer", run: async () => { await quiet(send("TOGGLE_SAVED", { item })); await quiet(send("UPDATE_SAVED", { id: item.id, collection: before.collection, note: before.note })); } });
+  else toast("Salva");
+};
+
+app.toggleRead = (id) => quiet(send("TOGGLE_READ", { id }));
+
+app.markAllRead = async () => {
+  const ids = visibleIds().filter((id) => !isRead(id));
+  if (!ids.length) { toast("Tudo nesta lista já está lido"); return; }
+  if (!await quiet(send("MARK_READ", { ids }))) return;
+  toast(plural(ids.length, "notícia marcada como lida", "notícias marcadas como lidas"), { label: "Desfazer", run: async () => { for (const id of ids.filter(isRead)) await quiet(send("TOGGLE_READ", { id })); } });
+};
+
+app.refresh = async () => {
+  if (state.refreshing) return;
+  state.refreshing = true;
+  if (!isPage()) renderListHeader();
+  app.render();
+  try {
+    const snapshot = await send("REFRESH_NOW");
+    if (snapshot.status === "error") toast("As fontes não responderam. Confira sua conexão.");
+  } catch (error) { toast(error.message); }
+  state.refreshing = false;
+  if (!isPage()) renderListHeader();
+  app.render();
+};
+
+app.mute = (item) => {
+  const input = el("input", { type: "text", id: "palavra-silenciar", maxLength: 60, placeholder: "Ex.: criptomoeda" });
+  const muteWord = () => busy(null, async () => {
+    const term = input.value.trim();
+    if (!term) { input.focus(); return; }
+    await send("CHANGE_TERM", { list: "mutedTerms", term });
+    app.closeDialog();
+    toast(mentionsTerm(item, term) ? `“${term}” silenciada` : `“${term}” silenciada. Esta notícia não usa a palavra e continua na lista.`, { label: "Desfazer", run: () => quiet(send("CHANGE_TERM", { list: "mutedTerms", term, remove: true })) });
+  });
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter") muteWord(); });
+  const builtIn = state.data.settings.enabledFeeds.includes(item.sourceId);
+  const custom = state.data.settings.customFeeds.some((feed) => feed.id === item.sourceId && feed.enabled);
+  const turn = (on) => (custom ? send("TOGGLE_CUSTOM_FEED", { id: item.sourceId, enabled: on })
+    : send("TOGGLE_SOURCE", { ids: [item.sourceId], enabled: on }));
+  app.dialog("Ver menos disto",
+    el("label.campo", {}, el("span", {}, "Silenciar uma palavra"), input),
+    el("div.acoes", {}, button("Silenciar palavra", muteWord, { kind: "primario" }),
+      (builtIn || custom) && button(`Desligar ${sourceName(item.sourceId)}`, () => busy(null, async () => { await turn(false); app.closeDialog(); toast(`${sourceName(item.sourceId)} desligada`, { label: "Desfazer", run: () => quiet(turn(true)) }); }))));
+  input.focus();
+};
+
+app.openMenu = () => { root.classList.add("menu-aberto"); document.querySelector("#menu button").focus(); };
+const closeMenu = () => { if (!root.classList.contains("menu-aberto")) return false; root.classList.remove("menu-aberto"); document.getElementById("abrir-menu")?.focus(); return true; };
+document.getElementById("cortina").addEventListener("click", closeMenu);
+
+app.dialog = (title, ...content) => {
+  dialog.replaceChildren(el("div.dialogo-corpo", {}, el("div.dialogo-topo", {}, el("h2", { id: "dialogo-titulo" }, title), iconButton("fechar", "Fechar", () => dialog.close())), ...content));
+  if (!dialog.open) dialog.showModal();
+};
+app.closeDialog = () => dialog.close();
+
+const KEYS = [["J", "Próxima notícia"], ["K", "Notícia anterior"], ["S", "Salvar ou remover dos salvos"], ["M", "Marcar como lida ou não lida"], ["O", "Abrir a notícia original"], ["R", "Buscar notícias"], ["/", "Ir para a busca"], ["Esc", "Voltar ou fechar"], ["?", "Mostrar esta lista"]];
+app.showShortcuts = async () => {
+  const commands = await chrome.commands.getAll();
+  const labels = { _execute_action: "Abrir a Central de qualquer página", "abrir-painel": "Abrir no painel lateral" };
+  app.dialog("Atalhos do teclado", el("dl.teclas", {}, ...[...KEYS, ...commands.map(({ name, shortcut }) => [shortcut || "sem atalho", labels[name]])].flatMap(([key, label]) => [el("dt", {}, el("kbd", {}, key)), el("dd", {}, label)])));
+};
+
+// O painel só abre ao lado de uma janela comum e exige o clique: a janela é descoberta antes.
+async function findNormalWindow() {
+  normalWindow = (await chrome.windows.getLastFocused({ windowTypes: ["normal"] }).catch(() => null))?.id || null;
+}
+app.canOpenPanel = () => Boolean(chrome.sidePanel?.open && inTab && normalWindow);
+app.openPanel = () => chrome.sidePanel.open({ windowId: normalWindow }).catch(() => toast("Abra uma janela comum do navegador e tente de novo."));
+
+app.applyAppearance = () => {
+  const { theme, readingSize } = state.data.settings;
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.size = readingSize;
+  try { localStorage.setItem("central-ia.tema", theme); } catch { /* só serve para a tela não piscar */ }
+};
+
+app.reload = async () => {
+  state.data = await send("GET_STATE");
+  app.applyAppearance();
+  app.render();
+};
+
+function move(step) {
+  const ids = visibleIds();
+  if (isPage() || !ids.length) return;
+  const at = ids.indexOf(state.selectedId);
+  const next = ids[at < 0 ? 0 : Math.min(ids.length - 1, Math.max(0, at + step))];
+  if (next !== state.selectedId || root.dataset.tela === "lista") app.select(next, { open: root.dataset.tela === "leitura" });
+}
+
+const SHORTCUTS = {
+  j: () => move(1), k: () => move(-1), r: () => app.refresh(), "?": () => app.showShortcuts(),
+  "/": () => { if (isPage()) app.go("hoje"); root.dataset.tela = "lista"; document.getElementById("busca").focus(); },
+  s: (item) => item && app.toggleSaved(item), m: (item) => item && app.toggleRead(item.id),
+  o: (item) => item?.url && document.querySelector(".leitura-barra a")?.click(),
+};
+
+document.addEventListener("keydown", (event) => {
+  if (dialog.open || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+  const typing = event.target.closest?.("input:not([type=checkbox], [type=radio]), textarea, select");
+  if (event.key === "Escape") {
+    if (closeMenu()) return;
+    if (typing) { event.target.blur(); return; }
+    if (root.dataset.tela === "leitura") app.back();
+    return;
+  }
+  if (typing) return;
+  const action = SHORTCUTS[event.key.toLowerCase()];
+  if (!action) return;
+  event.preventDefault();
+  action(isPage() ? null : findItem(state.selectedId));
+});
+
+function openFromHash() {
+  const [kind, raw = ""] = location.hash.slice(1).split("=");
+  if (!kind) return;
+  history.replaceState(null, "", location.pathname);
+  let target = "";
+  try { target = decodeURIComponent(raw); } catch { return; }
+  if (kind === "ajustes") app.go("ajustes");
+  if (kind === "resumo") { showDigest(target); app.go("resumo"); }
+  if (kind === "noticia") {
+    app.go("hoje");
+    if (findItem(target)) app.select(target, { open: true }); else toast("Esta notícia já saiu da lista.");
+  }
+}
+window.addEventListener("hashchange", openFromHash);
+
+// Texto digitado e ainda não gravado: redesenhar a página o apagaria. Some sozinho quando a parte é refeita.
+page.addEventListener("input", ({ target }) => { if (target.matches("[type=text], [type=url], [type=password], #ia-empresa")) target.dataset.rascunho = ""; });
+page.addEventListener("input", () => { if (fromOutside && state.view === "ajustes" && !hasDraft()) { fromOutside = false; drawPage(); } });
+const hasDraft = (where = "") => [...page.querySelectorAll(`${where} [data-rascunho]`)].some((field) => field.value);
+
+let pending = 0, fromOutside = false;
+const touchedSince = new Set();
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "local" || !state.data) return;
+  // Apagaram tudo em outra janela: recomeça do zero em vez de mostrar o que não existe mais.
+  if (Object.values(changes).some((change) => change.newValue === undefined)) { location.reload(); return; }
+  applyStorageChanges(changes).forEach((field) => touchedSince.add(field));
+  // O foco vale na hora em que a mudança chega, não quando a tela é desenhada.
+  if (changes[STORAGE_KEYS.settings] && !document.hasFocus()) fromOutside = true;
+  if (!touchedSince.size || pending) return;
+  pending = requestAnimationFrame(() => {
+    pending = 0;
+    const fields = new Set(touchedSince);
+    touchedSince.clear();
+    const outside = fromOutside;
+    // Com texto por gravar, o desenho espera o campo ficar vazio.
+    fromOutside = outside && state.view === "ajustes" && hasDraft();
+    if (fields.has("settings")) app.applyAppearance();
+    renderMenu();
+    if (fields.has("snapshot")) translateFeed().catch(() => {});
+    // Mudança feita em outra janela: os controles daqui acompanham.
+    if (state.view === "ajustes" && outside && !hasDraft()) { drawPage(); return; }
+    if (state.view === "ajustes") { if (fields.has("health") && !page.querySelector("input:focus") && !hasDraft("#sec-fontes")) redraw("fontes"); return; }
+    if (state.view === "perguntar" || page.querySelector("iframe")) return;
+    if (isPage()) { drawPage(); return; }
+    if ((fields.has("snapshot") || fields.has("health")) && document.activeElement?.id !== "busca") renderListHeader();
+    renderList();
+    renderReader();
+  });
+});
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden && state.data) { send("VISITED").catch(() => {}); if (!isPage()) renderList(); } });
+window.addEventListener("focus", findNormalWindow);
+window.addEventListener("pagehide", stopSpeaking);
+
+async function start() {
+  state.data = await send("GET_STATE");
+  state.since = state.data.visit;
+  inTab = Boolean(await chrome.tabs.getCurrent());
+  await findNormalWindow();
+  app.applyAppearance();
+  app.go("hoje");
+  openFromHash();
+  if (!state.data.settings.onboarded) welcome();
+  send("VISITED").catch(() => {});
+  const { generatedAt } = state.data.snapshot;
+  if (!generatedAt || Date.now() - Date.parse(generatedAt) > state.data.settings.refreshMinutes * 60_000) app.refresh();
+  else translateFeed().catch(() => {});
+}
+
+start().catch((error) => {
+  document.getElementById("lista-corpo").replaceChildren(el("div.vazio", {}, el("h2", {}, "A Central não abriu"), el("p", {}, error.message), button("Tentar de novo", () => location.reload(), { kind: "primario" })));
+});

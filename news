@@ -1,0 +1,17 @@
+#!/bin/sh
+# Segue o atalho (link) até a pasta do projeto: assim o comando funciona de qualquer lugar.
+arquivo=$0
+while [ -L "$arquivo" ]; do
+  alvo=$(readlink "$arquivo")
+  case $alvo in
+    /*) arquivo=$alvo ;;
+    *) arquivo=$(dirname "$arquivo")/$alvo ;;
+  esac
+done
+if ! command -v node >/dev/null 2>&1; then
+  echo "Node.js não encontrado. Instale a versão LTS em https://nodejs.org e tente de novo." >&2
+  exit 127
+fi
+# O caminho físico: o Node resolve ".." pelo texto e se perderia se a pasta também fosse um atalho.
+pasta=$(CDPATH= cd -P -- "$(dirname -- "$arquivo")" && pwd -P) || exit 1
+exec node "$pasta/index.mjs" "$@"
