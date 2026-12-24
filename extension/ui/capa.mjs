@@ -47,6 +47,9 @@ function choose() {
   return { lead, cards, brief, groups };
 }
 
+// Os destaques de agora, mesmo com outra tela aberta.
+export const highlightIds = () => { const { lead, cards, brief } = choose(); return lead ? [lead, ...cards, ...brief].map((item) => item.id) : []; };
+
 // A peça que não mudou é a mesma: a tradução chega aos poucos e a foto não pode piscar a cada vez.
 const pieces = new Map();
 function story(item, kind, heading) {

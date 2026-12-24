@@ -1,4 +1,5 @@
 import { GROUPS, VIEWS, app, collections, counts, state } from "./state.mjs";
+import { preparoBox } from "./preparo.mjs";
 import { arrange, button, el, formatNumber, icon } from "./dom.mjs";
 
 // Cada botão é criado uma vez e só atualizado: trocar o botão no meio de um clique faz o navegador perder o clique.
@@ -20,7 +21,7 @@ const brand = el("p.marca", {}, "Central ", el("span", {}, "IA"));
 const savedTitle = el("h2.menu-titulo", {}, "Guardadas");
 const followTitle = el("h2.menu-titulo", {}, "Seguindo");
 const groupsTitle = el("h2.menu-titulo", {}, "Assuntos");
-const footer = el("div.menu-fim", {}, item("ajustes", "Ajustes", "ajustes"), button("Atalhos do teclado", () => app.showShortcuts(), { kind: "texto" }));
+const footer = el("div.menu-fim", {}, preparoBox, item("ajustes", "Ajustes", "ajustes"), button("Atalhos do teclado", () => app.showShortcuts(), { kind: "texto" }));
 
 export function renderMenu() {
   const total = counts();

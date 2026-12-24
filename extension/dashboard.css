@@ -65,7 +65,9 @@ img { display: block; max-width: 100%; }
 .menu-item.recuado { padding-left: 42px; }
 .menu-titulo { font-size: 0.8125rem; font-weight: 600; color: var(--suave); padding: 16px 12px 4px; }
 .menu-fim { margin-top: auto; padding-top: 16px; }
-.menu-fim .botao.texto { justify-content: flex-start; width: 100%; padding: 4px 12px 4px 42px; color: var(--suave); font-weight: 400; }
+.preparo { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 8px; padding: 8px 12px; font-size: 0.8125rem; color: var(--suave); font-variant-numeric: tabular-nums; }
+.preparo .botao { min-height: 28px; padding: 0; }
+.menu-fim > .botao.texto { justify-content: flex-start; width: 100%; padding: 4px 12px 4px 42px; color: var(--suave); font-weight: 400; }
 
 /* Botões */
 .botao { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; padding: 6px 14px; border: 1px solid var(--borda); border-radius: var(--raio); background: var(--painel); text-decoration: none; color: var(--texto); }

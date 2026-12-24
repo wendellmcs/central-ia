@@ -175,8 +175,8 @@ function savedPanel(item) {
 function analysisPanel(item) {
   const reading = readingOf(item.id);
   if (!reading?.analysis) return null;
-  return el("section.bloco", { id: "analise" }, el("h2", {}, "Análise da IA"), renderMarkdown(el("div.prosa"), reading.analysis),
-    el("p.ajuda", {}, "Feita por IA a partir do texto coletado. Pode conter erros: confira na fonte."));
+  return el("section.bloco", { id: "analise" }, el("h2", {}, reading.auto ? "Pontos principais" : "Análise da IA"), renderMarkdown(el("div.prosa"), reading.analysis),
+    el("p.ajuda", {}, reading.auto ? "Preparados pela IA do navegador a partir do resumo da fonte. Podem conter erros: confira na fonte." : "Feita por IA a partir do texto coletado. Pode conter erros: confira na fonte."));
 }
 
 function timeline(item) {
@@ -263,7 +263,7 @@ export function renderReader(force = false) {
     seen.summary ? el("div.prosa", { lang: seen.translated || item.lang === "pt" ? undefined : foreignLang(item) }, el("p", {}, seen.summary)) : el("p.suave", {}, item.kind === "page" ? "Você guardou só o título e o endereço desta página." : "Esta fonte não enviou resumo."),
     el("div.acoes", {},
       item.url && !article && button("Ler o texto completo aqui", task("ler", item, () => openFullText(item)), { iconName: "texto", kind: "primario", id: "ler-tudo", "aria-busy": busyMark("ler", item) }),
-      item.kind !== "reading" && button(reading?.analysis ? "Refazer a análise" : "Analisar com IA", task("analisar", item, () => doAnalyze(item)), { iconName: "leitura", id: "analisar", "aria-busy": busyMark("analisar", item) })),
+      item.kind !== "reading" && button(reading?.analysis && !reading.auto ? "Refazer a análise" : "Analisar com IA", task("analisar", item, () => doAnalyze(item)), { iconName: "leitura", id: "analisar", "aria-busy": busyMark("analisar", item) })),
     analysisPanel(item), fullText(item), savedPanel(item),
     item.videos?.length > 0 && el("section.bloco.nao-imprime", {}, el("h2", {}, "Vídeos sobre isto"), el("div.grade-videos", {}, ...item.videos.map((video) => videoCard(video, "h3")))),
     timeline(item), sources(item), tastePanel(item), related(item)));

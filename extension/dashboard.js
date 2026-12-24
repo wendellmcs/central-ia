@@ -10,7 +10,7 @@ import { markSelection, renderReader, trackOf } from "./ui/reader.mjs";
 import { frontIds, frontPage } from "./ui/capa.mjs";
 import { askPage, digestPage, showDigest, videosPage } from "./ui/pages.mjs";
 import { goTo, redraw, settingsPage } from "./ui/settings.mjs";
-import { translateFeed } from "./ui/ai.mjs";
+import { prepareFeed } from "./ui/preparo.mjs";
 import { drawPlayer } from "./ui/tocador.mjs";
 import { canSpeak, enqueue, events as voice, setVoice, stopSpeaking, togglePause } from "./ui/voice.mjs";
 import { welcome } from "./ui/welcome.mjs";
@@ -345,12 +345,13 @@ function drawChanges() {
     fromOutside = outside && state.view === "ajustes" && hasDraft();
     if (fields.has("settings")) app.applyAppearance();
     renderMenu();
-    if (fields.has("snapshot")) translateFeed().catch(() => {});
+    if (fields.has("snapshot") || fields.has("settings")) prepareFeed();
     // Mudança feita em outra janela: os controles daqui acompanham.
     if (state.view === "ajustes" && outside && !hasDraft()) { drawPage(); return; }
     if (state.view === "ajustes" && fields.has("taste") && !hasDraft("#sec-gosto")) redraw("gosto");
     if (state.view === "ajustes") { if (fields.has("health") && !page.querySelector("input:focus") && !hasDraft("#sec-fontes")) redraw("fontes"); return; }
-    if (state.view === "perguntar" || page.querySelector("iframe")) return;
+    // Análise pronta não aparece em nenhuma página inteira: refazê-la só tiraria a seleção de quem está lendo.
+    if (state.view === "perguntar" || page.querySelector("iframe") || (isPage() && fields.size === 1 && fields.has("readings"))) return;
     if (isPage()) { drawPage(); return; }
     if (state.reading) { renderReader(); return; }
     if ((fields.has("snapshot") || fields.has("health")) && document.activeElement?.id !== "busca") renderListHeader();
@@ -375,7 +376,7 @@ async function start() {
   send("VISITED").catch(() => {});
   const { generatedAt } = state.data.snapshot;
   if (!generatedAt || Date.now() - Date.parse(generatedAt) > state.data.settings.refreshMinutes * 60_000) app.refresh();
-  else translateFeed().catch(() => {});
+  else prepareFeed();
 }
 
 start().catch((error) => {

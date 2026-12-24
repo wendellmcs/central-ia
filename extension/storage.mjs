@@ -43,6 +43,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   autoTranslate: true,
   autoEnrich: false,
   browserAi: false,
+  prepare: "tudo",
   notifications: true,
   badge: true,
   digestEnabled: true,
@@ -221,6 +222,7 @@ export function normalizeSettings(input = {}, feedIds = []) {
     autoTranslate: input.autoTranslate !== false,
     autoEnrich: input.autoEnrich === true,
     browserAi: input.browserAi === true,
+    prepare: oneOf(input.prepare, ["tudo", "destaques", "pedido"], DEFAULT_SETTINGS.prepare),
     notifications: input.notifications !== false,
     badge: input.badge !== false,
     digestEnabled: input.digestEnabled !== false,
@@ -331,20 +333,24 @@ export async function saveReading(entry = {}) {
     summary: String(entry.summary || "").slice(0, 1400),
     analysis: String(entry.analysis || "").slice(0, 6000),
     at: new Date().toISOString(),
+    ...(entry.auto === true && { auto: true }),
   };
   return serialized(async () => {
-    const cache = await getReadings();
-    cache[`${id}|pt-BR`] = safe;
-    await writeRaw(STORAGE_KEYS.stories, newestBy(cache, "at", MAX_STORY_READINGS));
+    const cache = await getReadings(), key = `${id}|pt-BR`;
+    // A preparada sozinha não toma o lugar da que a pessoa pediu, e cada tipo tem o seu limite.
+    if (safe.auto && cache[key]?.analysis && !cache[key].auto) return cache[key];
+    cache[key] = safe;
+    const kept = (auto) => newestBy(Object.fromEntries(Object.entries(cache).filter(([, reading]) => Boolean(reading?.auto) === auto)), "at", MAX_STORY_READINGS);
+    await writeRaw(STORAGE_KEYS.stories, { ...kept(false), ...kept(true) });
     return safe;
   });
 }
 
-// Leituras prontas, inclusive de notícias que já saíram do feed. O instante da leitura
+// Leituras que a pessoa pediu, inclusive de notícias que já saíram do feed. O instante da leitura
 // só ordena: nunca vira data de publicação, que continua desconhecida.
 export function listReadingItems(readings = {}, items = []) {
   const byId = new Map(items.map((item) => [item.id, item]));
-  return Object.entries(readings).filter(([key, reading]) => reading?.analysis && key.endsWith("|pt-BR"))
+  return Object.entries(readings).filter(([key, reading]) => reading?.analysis && !reading.auto && key.endsWith("|pt-BR"))
     .sort(([, a], [, b]) => String(b.at || "").localeCompare(String(a.at || "")))
     .map(([key, reading]) => {
       const id = key.slice(0, key.lastIndexOf("|"));

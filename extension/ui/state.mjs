@@ -159,7 +159,7 @@ export function counts() {
     novas: items.filter(isNew).length,
     "nao-lidas": items.filter((item) => !isRead(item.id)).length,
     salvos: Object.keys(state.data.saved).length,
-    leituras: Object.values(state.data.readings).filter((reading) => reading.analysis).length,
+    leituras: Object.values(state.data.readings).filter((reading) => reading.analysis && !reading.auto).length,
     videos: state.data.snapshot.videos.length,
     ...Object.fromEntries(state.data.settings.followTerms.map((term) => [`seguir:${term}`, items.filter((item) => follows(item, term)).length])),
     ...Object.fromEntries(Object.entries(GROUPS).map(([id, group]) => [`grupo:${id}`, items.filter(group.test).length])),

@@ -4,6 +4,7 @@ import { learned } from "../gosto.mjs";
 import { archiveSize } from "../arquivo.mjs";
 import { VOICE_RATES, buildBackup, estimatePeriodCost, getSettings } from "../storage.mjs";
 import { browserAvailability, browserSession, hasOwnAi, translateFeed } from "./ai.mjs";
+import { prepareFeed } from "./preparo.mjs";
 import { fileName, fromOpml, savedNotes, toMarkdown, toOpml } from "./files.mjs";
 import { canSpeak, play, voicesFor } from "./voice.mjs";
 import { app, shown, state, taste } from "./state.mjs";
@@ -124,7 +125,7 @@ export function freeAiPanel(onReady) {
     else toast("IA grátis ligada");
     await draw();
     onReady?.();
-    translateFeed().catch((error) => toast(error.message));
+    translateFeed().catch((error) => toast(error.message)).then(prepareFeed);
   });
   draw();
   return box;
@@ -213,6 +214,7 @@ function aiSection() {
       (now.hasKey || now.endpointUrl) && button("Remover a chave", async () => { if (!await saveNow({ apiKey: "", endpointUrl: "", model: "" })) return; redraw("ia"); toast("Chave removida deste navegador"); }, { kind: "perigo", id: "ia-remover" })),
     el("h3", {}, "O que a IA faz sozinha"),
     check("autoTranslate", "Traduzir notícias em inglês", "Com a IA grátis ou com a sua chave."),
+    select("prepare", "Deixar os pontos principais prontos", [["tudo", "De tudo o que der"], ["destaques", "Só dos destaques da capa"], ["pedido", "Só quando eu pedir"]], "Só com a IA grátis, nunca com a sua chave, e com a Central aberta. Vale para notícias em inglês que vieram com texto. Com a bateria abaixo de 20%, espera.", String),
     check("autoEnrich", "Analisar as 8 principais a cada coleta", "Só com chave. Gasta mais."),
     el("div.linha-campos", {}, number("dailyTokenLimit", "Limite diário automático (tokens)", "Ao chegar nele, a IA só trabalha quando você pede. Token é um pedaço de palavra.")),
     el("details", {}, el("summary", {}, `Uso: ${plural(state.data.usage.length, "chamada recente", "chamadas recentes")}, ${formatNumber(tokens)} tokens`),

@@ -395,6 +395,49 @@ async function provar(nome) {
       assert.match(lido.texto, /ligado/);
       assert.deepEqual(lido.soltos, []);
     });
+    await caso("preparo automático: destaques primeiro, um por vez, pausa, bateria baixa, nunca com a chave nem com o site", async () => {
+      const ajustes = await guardado("settings");
+      const outra = await navegador.abrirPagina("dashboard.html");
+      try {
+        const pedidos = servidor.pedidos.length;
+        const lido = await outra.avaliar(`const { state, app } = await import(chrome.runtime.getURL("ui/state.mjs")); while (!state.data) await new Promise((r) => setTimeout(r, 50));
+          const { prepareFeed } = await import(chrome.runtime.getURL("ui/preparo.mjs")); const { highlightIds } = await import(chrome.runtime.getURL("ui/capa.mjs"));
+          const ate = async (teste) => { for (let n = 0; n < 60; n += 1) { if (await teste()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; };
+          const caixa = document.querySelector("#preparo"), botao = document.querySelector("#preparo-pausa");
+          const diario = []; let juntos = 0, maximo = 0, solta = () => {}, corta = () => {};
+          const bateria = Object.assign(new EventTarget(), { charging: false, level: 0.1 });
+          Object.defineProperty(navigator, "getBattery", { value: async () => bateria, configurable: true });
+          globalThis.Translator = { availability: async () => "available", create: async () => ({ translate: async (t) => "PT " + t, destroy() {} }) };
+          globalThis.Summarizer = { availability: async () => "available", create: async () => ({ summarize: (t) => { diario.push(t.split("\\n")[0]); juntos += 1; maximo = Math.max(maximo, juntos); return new Promise((ok, falha) => { solta = () => ok("- ponto"); corta = () => falha(new Error("fechada")); }).finally(() => { juntos -= 1; }); }, destroy() { corta(); } }) };
+          const texto = "Long enough summary for the browser model to have something to read, well over eighty letters in total.";
+          const molde = state.data.snapshot.items.find((i) => i.lang !== "pt");
+          state.data.snapshot = { ...state.data.snapshot, items: ["um", "dois", "tres", "quatro"].map((n) => ({ ...molde, id: "prep-" + n, title: "Prepared " + n + " " + crypto.randomUUID(), summary: texto, lang: "en", publishedAt: new Date().toISOString() })) };
+          state.data.readings = {}; Object.assign(state.data.settings, { browserAi: true, autoTranslate: false, prepare: "tudo" });
+          const fila = prepareFeed();
+          const r = {};
+          r.espera = await ate(() => caixa.textContent.includes("Bateria baixa")) && diario.length === 0;
+          bateria.charging = true; bateria.dispatchEvent(new Event("chargingchange"));
+          r.comecou = await ate(() => diario.length === 1);
+          r.primeira = state.data.snapshot.items.find((i) => i.title === diario[0])?.id === highlightIds()[0];
+          r.situacao = caixa.querySelector("span").textContent;
+          botao.click();
+          r.pausado = await ate(() => caixa.textContent.includes("pausado")) && botao.textContent === "Continuar";
+          await new Promise((ok) => setTimeout(ok, 200)); r.parado = diario.length;
+          botao.click(); await ate(() => diario.length === 2); r.repete = diario[1] === diario[0];
+          for (let n = 3; n <= 5; n += 1) { solta(); await ate(() => diario.length === n); }
+          solta(); await Promise.race([fila, new Promise((ok) => setTimeout(ok, 3000))]);
+          r.maximo = maximo; r.feitas = new Set(diario).size; r.some = caixa.hidden;
+          const { getReadings } = await import(chrome.runtime.getURL("storage.mjs"));
+          const gravadas = Object.entries(await getReadings()).filter(([id]) => id.startsWith("prep-"));
+          r.gravadas = gravadas.length; r.automaticas = gravadas.every(([, g]) => g.auto && g.analysis === "PT - ponto");
+          app.select("prep-um", { open: true }); r.titulo = document.querySelector("#analise h2")?.textContent; r.botao = document.querySelector("#analisar")?.textContent;
+          app.go("ajustes"); r.niveis = [...document.querySelectorAll("#aj-prepare option")].map((o) => o.value + (o.selected ? "*" : "")).join(" ");
+          return r`);
+        assert.deepEqual(lido, { espera: true, comecou: true, primeira: true, situacao: "Preparando os pontos principais: 0 de 4", pausado: true, parado: 1, repete: true, maximo: 1, feitas: 4, some: true, gravadas: 4, automaticas: true, titulo: "Pontos principais", botao: "Analisar com IA", niveis: "tudo* destaques pedido" });
+        assert.ok(!servidor.pedidos.slice(pedidos).some((pedido) => pedido.host === "ia.teste"), "não usa a chave");
+      } finally { await outra.fechar(); }
+      assert.equal((await guardado("settings")).browserAi, ajustes.browserAi);
+    });
     await caso("sem resposta das fontes, “Não lidas” mostra o erro, não “Você leu tudo”", async () => {
       const antes = await guardado("snapshot");
       await p.avaliar(`await chrome.storage.local.set({ "aiNews.snapshot": { items: [], videos: [], status: "error" } })`);

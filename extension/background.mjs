@@ -99,7 +99,7 @@ async function enqueue(snapshot, settings, erased) {
   const videos = snapshot.videos.slice(0, 20).map((video) => `vid:${video.videoId}`).filter((id) => !translationOf(translations, id));
   if (erased()) return;
   await saveQueue({
-    enrich: settings.autoEnrich ? snapshot.items.filter(hasSubstance).slice(0, 8).filter((item) => !translationOf(readings, item.id)?.analysis).map((item) => item.id) : [],
+    enrich: settings.autoEnrich ? snapshot.items.filter(hasSubstance).slice(0, 8).filter((item) => { const reading = translationOf(readings, item.id); return !reading?.analysis || reading.auto; }).map((item) => item.id) : [],
     // Com a tradução do navegador ligada, quem traduz é a tela, de graça.
     translate: settings.autoTranslate && !settings.browserAi ? [...foreign.slice(0, 60).map((item) => item.id), ...videos] : [],
   });

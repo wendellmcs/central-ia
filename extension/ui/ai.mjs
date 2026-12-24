@@ -1,5 +1,5 @@
 // Os dois caminhos de IA: a do próprio navegador (grátis, no computador) e a da chave da pessoa.
-import { SOURCE_IDS, askAi, isLocalEndpoint, createNewsPrompt, createReadingPrompt, createTranslationPrompt, parseReadings } from "../sources.mjs";
+import { SOURCE_IDS, askAi, hasSubstance, isLocalEndpoint, createNewsPrompt, createReadingPrompt, createTranslationPrompt, parseReadings } from "../sources.mjs";
 import { getSettings, translationOf } from "../storage.mjs";
 import { plural, send } from "./dom.mjs";
 import { state } from "./state.mjs";
@@ -44,7 +44,7 @@ export function browserSession(kind, onProgress) {
 
 export const browserReady = async (kind) => (await browserAvailability(kind)) === "available";
 
-async function freeReady(...kinds) {
+export async function freeReady(...kinds) {
   if (!state.data.settings.browserAi) return false;
   return (await Promise.all(kinds.map(browserReady))).every(Boolean);
 }
@@ -54,6 +54,10 @@ function drop(kind) {
   sessions.get(kind)?.then((session) => session.destroy?.()).catch(() => {});
   sessions.delete(kind);
 }
+
+let asked = 0, stopPreparing = () => {};
+// Para o preparo automático e libera a memória do modelo, a não ser que a pessoa tenha pedido uma análise agora.
+export function interrupt() { stopPreparing(new Error("Preparo interrompido.")); if (!asked) drop("summarizer"); }
 
 // A IA do navegador às vezes não responde: passado o prazo, a sessão é descartada e a tela volta a funcionar.
 async function runLocal(kind, work, ms = 60_000) {
@@ -151,8 +155,26 @@ export async function analyze(item, text = "") {
     await send("SAVE_READING", { entry: { ...entry, id: item.id } });
     return;
   }
-  const points = await runLocal("summarizer", (summarizer) => summarizer.summarize(`${source.title}\n\n${source.summary}`), 180_000);
-  await send("SAVE_READING", { entry: { id: item.id, title: "", summary: "", analysis: await translateText(points) } });
+  asked += 1;
+  try { await send("SAVE_READING", { entry: { id: item.id, analysis: await keyPoints(source) } }); } finally { asked -= 1; }
+}
+
+const keyPoints = async ({ title, summary }) => translateText(await runLocal("summarizer", (summarizer) => summarizer.summarize(`${title}\n\n${summary}`), 180_000));
+
+// O mesmo, sem ninguém pedir: sempre de graça, mesmo que haja uma chave.
+export async function preparePoints(item) {
+  const analysis = await Promise.race([keyPoints(item), new Promise((_, reject) => { stopPreparing = reject; })]);
+  await send("SAVE_READING", { entry: { id: item.id, analysis, auto: true } });
+}
+
+// O que falta preparar, na ordem.
+export function toPrepare(items, first, { level, readings = {}, tried = new Set() }) {
+  if (level === "pedido") return [];
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const ahead = first.map((id) => byId.get(id)).filter(Boolean);
+  // O resumidor do navegador não lê português.
+  return [...new Set(level === "destaques" ? ahead : [...ahead, ...items])]
+    .filter((item) => item.lang !== "pt" && hasSubstance(item) && !tried.has(item.id) && !translationOf(readings, item.id)?.analysis);
 }
 
 export async function canAnalyze(item) {
