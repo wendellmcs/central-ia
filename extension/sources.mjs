@@ -204,8 +204,9 @@ function titleTokens(item) {
   return new Set(normalizeTitle(item.title).split(" ").filter((word) => word.length > 2 && !["the", "and", "for", "with", "from", "new", "model", "ai"].includes(word)));
 }
 
-function tokenSimilarity(first, second) {
-  const left = titleTokens(first), right = titleTokens(second);
+const tokenSimilarity = (first, second) => jaccard(titleTokens(first), titleTokens(second));
+
+function jaccard(left, right) {
   if (!left.size || !right.size) return 0;
   let shared = 0;
   for (const token of left) if (right.has(token)) shared += 1;
@@ -213,20 +214,24 @@ function tokenSimilarity(first, second) {
 }
 
 // "GPT 5" e "GPT 6" só diferem no número, e é o número que faz a notícia.
-function numbersConflict(first, second) {
-  const numbers = (title) => new Set(normalizeTitle(title).match(/\d+/g) || []);
-  const left = numbers(first), right = numbers(second);
+function numbersConflict(left, right) {
   if (!left.size || !right.size) return false;
   return left.size !== right.size || [...left].some((value) => !right.has(value));
 }
 
+// O que identifica a história, calculado uma vez só por notícia.
+function fingerprint(item) {
+  const title = normalizeTitle(item.title);
+  return { url: canonicalUrl(item.url), title, tokens: titleTokens(item), numbers: new Set(title.match(/\d+/g) || []) };
+}
+
+const SAME_TITLE = 0.84;
+
 function sameStory(first, second) {
-  const firstUrl = canonicalUrl(first.url), secondUrl = canonicalUrl(second.url);
-  if (firstUrl && secondUrl && firstUrl === secondUrl) return true;
-  const firstTitle = normalizeTitle(first.title), secondTitle = normalizeTitle(second.title);
-  if (firstTitle.length >= 14 && firstTitle === secondTitle) return true;
-  if (numbersConflict(first.title, second.title)) return false;
-  return Math.min(firstTitle.length, secondTitle.length) >= 24 && tokenSimilarity(first, second) >= 0.84;
+  if (first.url && first.url === second.url) return true;
+  if (first.title.length >= 14 && first.title === second.title) return true;
+  if (numbersConflict(first.numbers, second.numbers)) return false;
+  return Math.min(first.title.length, second.title.length) >= 24 && jaccard(first.tokens, second.tokens) >= SAME_TITLE;
 }
 
 function mergeStory(base, incoming) {
@@ -251,12 +256,31 @@ function mergeStory(base, incoming) {
 }
 
 export function dedupeAndMerge(items = []) {
-  const merged = [];
+  const merged = [], prints = [], index = new Map();
+  const remember = (key, at) => { const list = index.get(key); if (list) list.push(at); else index.set(key, [at]); };
+  // Só as palavras que mudaram entram de novo. As antigas ficam: sobra candidata, e sameStory confere todas.
+  const place = (at, print) => {
+    const old = prints[at];
+    prints[at] = print;
+    if (!old && print.url) remember(`u ${print.url}`, at);
+    if (old?.title === print.title) return;
+    remember(`t ${print.title}`, at);
+    for (const token of print.tokens) if (!old?.tokens.has(token)) remember(token, at);
+  };
+  // A primeira história igual. Para passar em SAME_TITLE só podem faltar poucas palavras, então toda
+  // igual divide ao menos uma das mais raras: basta comparar com quem tem alguma delas.
+  const findSame = (print) => {
+    const candidates = new Set([...(index.get(`u ${print.url}`) || []), ...(index.get(`t ${print.title}`) || [])]);
+    const lists = [...print.tokens].map((token) => index.get(token) || []).sort((a, b) => a.length - b.length);
+    for (const list of lists.slice(0, lists.length - Math.ceil(SAME_TITLE * lists.length) + 1)) for (const at of list) candidates.add(at);
+    return [...candidates].sort((a, b) => a - b).find((at) => sameStory(prints[at], print)) ?? -1;
+  };
   const sorted = [...items].filter((item) => item.title && item.url).sort((a, b) => (b.priority - a.priority) || (b.score - a.score) || byRecencyDesc(a, b));
   for (const item of sorted) {
-    const matchIndex = merged.findIndex((candidate) => sameStory(candidate, item));
-    if (matchIndex === -1) merged.push({ ...item, sources: [{ name: item.source, url: item.url }], sourceCount: 1 });
-    else merged[matchIndex] = mergeStory(merged[matchIndex], item);
+    const print = fingerprint(item), found = findSame(print);
+    const at = found === -1 ? merged.length : found;
+    merged[at] = found === -1 ? { ...item, sources: [{ name: item.source, url: item.url }], sourceCount: 1 } : mergeStory(merged[at], item);
+    place(at, found === -1 ? print : fingerprint(merged[at]));
   }
   return merged.sort((a, b) => (b.priority - a.priority) || (b.sourceCount - a.sourceCount) || (b.score - a.score) || byRecencyDesc(a, b));
 }
@@ -543,8 +567,7 @@ export async function collectYoutubeVideos(since, channels = YOUTUBE_CHANNELS) {
 // Jaccard é rígido para títulos curtos: "GPT-6: tudo o que sabemos" contra
 // "OpenAI lança GPT-6 com novo modo de raciocínio" dá 1/7 = 0,14. Para recomendar
 // vídeo o que importa é quanto do título menor aparece no outro.
-function tokenOverlap(first, second) {
-  const left = titleTokens(first), right = titleTokens(second);
+function tokenOverlap(left, right) {
   if (!left.size || !right.size) return 0;
   let shared = 0;
   for (const token of left) if (right.has(token)) shared += 1;
@@ -556,20 +579,25 @@ function tokenOverlap(first, second) {
 // cairia em toda notícia da mesma fonte. Limiar 0,22: era 0,34 só sobre título e
 // casava 0 de 45 itens ao vivo.
 function videoScore(item, video) {
-  const title = Math.max(tokenSimilarity(item, { title: video.title }), tokenOverlap(item, { title: video.title }));
-  const body = tokenOverlap({ title: `${item.title || ""} ${item.summary || ""}` }, { title: `${video.title || ""} ${video.summary || ""}` });
-  const sharedTags = (item.tags || []).filter((tag) => (video.tags || []).includes(tag) && tag !== "video").length;
-  const sameSource = normalizeTitle(item.source) === normalizeTitle(video.channelName);
+  const title = Math.max(jaccard(item.title, video.title), tokenOverlap(item.title, video.title));
+  const body = tokenOverlap(item.body, video.body);
+  const sharedTags = item.tags.filter((tag) => video.tags.includes(tag) && tag !== "video").length;
+  const sameSource = item.name === video.name;
   return Math.min(1, title * 0.6 + body * 0.2 + Math.min(sharedTags, 2) * 0.05 + (sameSource ? 0.1 : 0));
 }
+
+// As palavras de cada texto, separadas uma vez só: são milhares de pares para comparar.
+const wordsOf = (entry, name) => ({ title: titleTokens(entry), body: titleTokens({ title: `${entry.title || ""} ${entry.summary || ""}` }), tags: entry.tags || [], name: normalizeTitle(name) });
 
 // Cruza vídeos das listas com a notícia: vídeo embutido no conteúdo ou semelhante.
 export function matchVideosToStories(items = [], videos = []) {
   if (!videos.length) return items.map((item) => ({ ...item, videos: [] }));
+  const known = videos.map((video) => ({ video, words: wordsOf(video, video.channelName) }));
   return items.map((item) => {
+    const own = wordsOf(item, item.source);
     const embedded = (item.videoIds || []).map((id) => videos.find((video) => video.videoId === id)).filter(Boolean);
-    const related = videos
-      .map((video) => ({ video, score: videoScore(item, video) }))
+    const related = known
+      .map(({ video, words }) => ({ video, score: videoScore(own, words) }))
       .filter((entry) => entry.score >= 0.22)
       .sort((a, b) => (b.score - a.score) || (timeOf(b.video.publishedAt) - timeOf(a.video.publishedAt)) || 0)
       .map((entry) => entry.video);
@@ -617,7 +645,7 @@ export async function collectNews({ hours = 48, query = "", enabledFeeds = SOURC
     health.push({ id, name, ok: true, count: result.value.length, message: "" });
     items.push(...result.value);
   });
-  const merged = matchVideosToStories(rankItems(dedupeAndMerge(items)), videoResult.videos).slice(0, Math.max(10, Number(maxItems) || 150));
+  const merged = matchVideosToStories(rankItems(dedupeAndMerge(items)).slice(0, Math.max(10, Number(maxItems) || 150)), videoResult.videos);
   // O YouTube é UMA fonte na contagem: erro por canal não pode subtrair uma
   // fonte que nunca existiu, nem deixar saldo negativo.
   const youtubeFailed = videoResult.errors.length > 0 && videoResult.videos.length === 0;

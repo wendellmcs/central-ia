@@ -2,7 +2,7 @@
 // Os que só aparecem na tela estão em navegador.mjs, com o mesmo número.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SOURCE_IDS, askAi, buildChatUrl, clusterStoriesLocally, collectNews, dedupeAndMerge, fetchText, isAboutAi, looksPortuguese, makeItemForTest, matchWatchTerms, isMuted, pickHighlights, rankItems } from "../sources.mjs";
+import { SOURCE_IDS, askAi, buildChatUrl, clusterStoriesLocally, collectNews, dedupeAndMerge, fetchText, isAboutAi, looksPortuguese, makeItemForTest, matchVideosToStories, matchWatchTerms, isMuted, pickHighlights, rankItems } from "../sources.mjs";
 import { STORAGE_KEYS, normalizeSettings, getSaved, toggleSaved, updateSaved, saveSnapshot, getQueue, getDailyTokens, getSettings, updateSettings, buildBackup, restoreBackup, recordHealth, getHealth, getReadings } from "../storage.mjs";
 import { nextDigestAt } from "../background.mjs";
 import { coletar } from "../../fontes.mjs";
@@ -583,4 +583,44 @@ test("terminal: OpenAI é o padrão, e endereço, modelo e chave são trocáveis
     await assert.rejects(resumir(items, lerConfig({ IA_CHAVE: "k", IA_ENDERECO: "https://ia.teste/v1" })), /IA_MODELO/);
     assert.equal(asked.length, 2, "a chave não viaja aberta");
   } finally { globalThis.fetch = real; }
+});
+
+test("juntar repetidas é rápido com 600 notícias e não perde nenhuma", () => {
+  const words = "agent battery canyon dolphin engine forest glacier harbor island jungle kernel lantern meadow nebula orchard prairie quartz river summit tundra".split(" ");
+  const items = Array.from({ length: 600 }, (_, n) => story(`${words[n % 20]} ${words[Math.floor(n / 20) % 20]} ${words[Math.floor(n / 400) % 20]} announced number ${n} today`, { url: `https://exemplo.dev/${n}` }));
+  dedupeAndMerge(items);
+  const start = performance.now();
+  assert.equal(dedupeAndMerge(items).length, 600);
+  const spent = performance.now() - start;
+  assert.ok(spent < 60, `levou ${spent.toFixed(0)} ms`);
+});
+
+test("depois de juntar, vale o título novo: a terceira versão ainda é reconhecida", () => {
+  const url = "https://exemplo.dev/a";
+  const merged = dedupeAndMerge([
+    story("Short name", { url, priority: 3 }),
+    story("Company launches the assistant for hospitals and clinics", { url, priority: 2 }),
+    story("Company launches the assistant for hospitals and clinics!", { url: "https://outro.dev/b", priority: 1 }),
+  ]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].sourceCount, 2);
+});
+
+test("cruzar 150 notícias com 80 vídeos é rápido e acha o vídeo certo", () => {
+  const items = Array.from({ length: 150 }, (_, n) => story(`Robot number ${n} learns to walk across a very long bridge`, { summary: "word ".repeat(120) }));
+  const videos = Array.from({ length: 80 }, (_, n) => ({ videoId: `v${n}`, title: `Ocean lecture ${n}`, summary: "talk ".repeat(60), channelName: "Canal", tags: [] }));
+  videos.push({ videoId: "certo", title: "Robot learns to walk across a bridge", summary: "", channelName: "Canal", tags: [] });
+  matchVideosToStories(items, videos);
+  const start = performance.now();
+  const matched = matchVideosToStories(items, videos);
+  const spent = performance.now() - start;
+  assert.ok(matched.every((item) => item.videos[0]?.videoId === "certo"));
+  assert.ok(spent < 40, `levou ${spent.toFixed(0)} ms`);
+});
+
+test("título quase igual, com uma palavra a mais, é a mesma notícia; com várias diferentes, não", () => {
+  const title = "Robot company opens large factory near river bringing hundreds jobs";
+  const merge = (other) => dedupeAndMerge([story(title), story("Unrelated robot company river story about something else"), story(other, { url: "https://outro.dev/x" })]).length;
+  assert.equal(merge(`${title} yesterday`), 2);
+  assert.equal(merge("Robot company closes large factory near river cutting hundreds jobs"), 3);
 });

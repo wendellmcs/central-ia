@@ -1,5 +1,5 @@
 import { SORTS, TOPICS, app, isNew, isRead, isSaved, listItems, shown, state, viewLabel } from "./state.mjs";
-import { button, el, formatNumber, icon, iconButton, plural, safeImage, timeAgo, timeTag } from "./dom.mjs";
+import { arrange, button, el, formatNumber, icon, iconButton, plural, safeImage, timeAgo, timeTag } from "./dom.mjs";
 
 const rows = new Map();
 let visible = [];
@@ -105,7 +105,7 @@ export function renderList() {
   if (items.length) {
     let list = box.querySelector(":scope > ul");
     if (!list) { list = el("ul"); box.replaceChildren(list); }
-    list.replaceChildren(...items.map(rowFor));
+    arrange(list, items.map(rowFor));
   } else box.replaceChildren(emptyState());
   box.scrollTop = scrollTop;
   if (focused) {

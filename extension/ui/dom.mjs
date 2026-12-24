@@ -63,6 +63,14 @@ export function el(spec, props = {}, ...children) {
   return node;
 }
 
+// Deixa a caixa só com estes nós, nesta ordem, sem tirar da tela o que já está no lugar certo.
+export function arrange(box, nodes) {
+  if (!box.firstChild) { box.append(...nodes); return; }
+  const wanted = new Set(nodes);
+  for (const node of [...box.childNodes]) if (!wanted.has(node)) node.remove();
+  nodes.forEach((node, index) => { if (box.childNodes[index] !== node) box.insertBefore(node, box.childNodes[index] || null); });
+}
+
 export function iconButton(name, label, onclick, extra = {}) {
   return el("button.botao-icone", { "aria-label": label, title: label, onclick, ...extra }, icon(name));
 }

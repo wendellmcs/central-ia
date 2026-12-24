@@ -132,6 +132,16 @@ async function provar(nome) {
       assert.equal(await p.avaliar("return document.activeElement.id"), "busca");
       await p.tecla("Escape");
     });
+    await caso("passar de notícia não remonta a lista", async () => {
+      await p.avaliar(`window.mexidas = 0; window.vigia = new MutationObserver((lista) => { window.mexidas += lista.length; }); window.vigia.observe(document.querySelector("#lista-corpo ul"), { childList: true });`);
+      await p.tecla("j");
+      await esperar(400);
+      // A linha que virou "lida" é trocada; as outras ficam onde estão.
+      const mexidas = await p.avaliar("window.vigia.disconnect(); return window.mexidas");
+      assert.ok(mexidas <= 4, `${mexidas} mudanças`);
+      const nos = await p.avaliar(`const antes = [...document.querySelectorAll(".linha")]; document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "k", bubbles: true })); await new Promise((r) => setTimeout(r, 300)); return [antes.length, antes.filter((n) => n.isConnected).length]`);
+      assert.ok(nos[0] - nos[1] <= 1, nos.join());
+    });
     await caso("texto completo: só o texto, sem código da página", async () => {
       await abrirNoticia("rodada 2");
       await p.clicar("#ler-tudo");

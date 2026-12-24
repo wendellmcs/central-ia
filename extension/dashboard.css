@@ -120,6 +120,8 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
 .situacao { font-size: 0.8125rem; color: var(--suave); display: flex; gap: 4px 12px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
 .situacao button { border: 0; background: none; padding: 2px 0; min-height: 24px; color: var(--acento); }
 .linha { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 14px 16px 12px; border-bottom: 1px solid var(--linha); }
+/* Linha fora da tela não gasta desenho; o tamanho estimado mantém a barra de rolagem no lugar. */
+.linha { content-visibility: auto; contain-intrinsic-size: auto 124px; }
 .linha.ativa { background: var(--acento-fundo); box-shadow: inset 3px 0 var(--acento); }
 .linha-meta { grid-column: 1 / -1; display: flex; align-items: center; gap: 6px; font-size: 0.8125rem; color: var(--suave); min-width: 0; }
 .linha-meta .fonte { font-weight: 600; color: var(--texto); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

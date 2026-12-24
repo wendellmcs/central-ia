@@ -1,5 +1,5 @@
 import { GROUPS, VIEWS, app, collections, counts, state } from "./state.mjs";
-import { button, el, formatNumber, icon } from "./dom.mjs";
+import { arrange, button, el, formatNumber, icon } from "./dom.mjs";
 
 // Cada botão é criado uma vez e só atualizado: trocar o botão no meio de um clique faz o navegador perder o clique.
 const items = new Map();
@@ -37,7 +37,5 @@ export function renderMenu() {
     ...groups.map(([id, group]) => item(`grupo:${id}`, group.label, null, total[`grupo:${id}`])),
     footer,
   ];
-  const menu = document.getElementById("menu");
-  for (const node of [...menu.childNodes]) if (!nodes.includes(node)) node.remove();
-  nodes.forEach((node, index) => { if (menu.childNodes[index] !== node) menu.insertBefore(node, menu.childNodes[index] || null); });
+  arrange(document.getElementById("menu"), nodes);
 }

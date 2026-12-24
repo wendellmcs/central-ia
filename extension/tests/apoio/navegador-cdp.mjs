@@ -90,6 +90,12 @@ export async function abrirNavegador({ nome, extensao, porta }) {
   let contador = 0, resto = "";
   const pendentes = new Map(), ouvintes = new Set();
   let encerrado = null;
+  // Só conta depois de alguém ligar `Network.enable` na página ou no segundo plano.
+  const rede = { bytes: 0, respostas: 0, revalidadas: 0 };
+  function contarRede({ method, params }) {
+    if (method === "Network.loadingFinished") { rede.bytes += params.encodedDataLength; rede.respostas += 1; }
+    if (method === "Network.responseReceivedExtraInfo" && params.statusCode === 304) rede.revalidadas += 1;
+  }
   const encerrar = (motivo) => {
     encerrado ??= new Error(`${nome} encerrou: ${motivo}`);
     pendentes.forEach((espera) => espera.reject(encerrado));
@@ -110,7 +116,7 @@ export async function abrirNavegador({ nome, extensao, porta }) {
         pendentes.delete(mensagem.id);
         if (mensagem.error) espera.reject(new Error(`${espera.metodo}: ${mensagem.error.message}`));
         else espera.resolve(mensagem.result);
-      } else ouvintes.forEach((ouvinte) => ouvinte(mensagem));
+      } else { contarRede(mensagem); ouvintes.forEach((ouvinte) => ouvinte(mensagem)); }
     }
   });
   // Navegador vivo que não responde (um alert aberto, por exemplo) também não pode prender o teste.
@@ -193,5 +199,5 @@ export async function abrirNavegador({ nome, extensao, porta }) {
     if (vivo()) { processo.kill("SIGKILL"); await comPrazo(saiu, 3000, "sair").catch(() => {}); }
     rmSync(perfil, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
-  return { idExtensao, abrirPagina, segundoPlano, fechar, enviar };
+  return { idExtensao, abrirPagina, segundoPlano, fechar, enviar, recebidos: () => ({ ...rede }) };
 }
