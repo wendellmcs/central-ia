@@ -4,7 +4,7 @@ Notícias de inteligência artificial do Brasil e do mundo em um só lugar, em p
 
 São duas ferramentas independentes, sem conta, sem rastreamento e sem dependências para instalar:
 
-- **Extensão para Chrome e Edge** (Windows e Mac): leitor em três colunas com 28 fontes, resumo do dia, vídeos, favoritos e IA opcional. Veja [extension/README.md](extension/README.md).
+- **Extensão para Chrome e Edge** (Windows e Mac): capa de jornal e leitor em três colunas, com 28 fontes, resumo do dia, vídeos, favoritos e IA opcional. Veja [extension/README.md](extension/README.md).
 - **Comando de terminal**: um briefing rápido, descrito abaixo.
 
 ## Instalar a extensão

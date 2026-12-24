@@ -181,7 +181,8 @@ export async function abrirNavegador({ nome, extensao, porta }) {
       await pagina.cdp("Input.dispatchKeyEvent", { type: "keyUp", key, ...extras });
     };
     pagina.fechar = () => enviar("Target.closeTarget", { targetId });
-    await ate(() => pagina.avaliar("return document.readyState === 'complete'"), "página carregar");
+    // A aba nasce em "about:blank", que também conta como carregada.
+    await ate(() => pagina.avaliar("return location.href !== 'about:blank' && document.readyState === 'complete'"), "página carregar");
     return pagina;
   }
 

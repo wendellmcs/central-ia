@@ -24,7 +24,7 @@ let digestDate = "";
 let weekText = null;
 export const showDigest = (date) => { digestDate = date; };
 
-const digestSpeech = (digest) => (digest.text ? digest.text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[#*_`]/g, "") : digest.items.map((item) => `${shown(item).title}. ${shown(item).summary.slice(0, 220)}`).join("\n"));
+export const digestSpeech = (digest) => (digest.text ? digest.text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[#*_`]/g, "") : digest.items.map((item) => `${shown(item).title}. ${shown(item).summary.slice(0, 220)}`).join("\n"));
 
 function listenDigest(digest) {
   const id = `resumo-${digest.date}`;

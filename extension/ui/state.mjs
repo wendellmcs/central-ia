@@ -4,7 +4,9 @@ import { STORAGE_KEYS, listReadingItems, translationOf } from "../storage.mjs";
 
 export const state = {
   data: null,
-  view: "hoje",
+  view: "capa",
+  // Notícia aberta a partir da capa: a leitura toma a tela, sem a lista ao lado.
+  reading: false,
   topic: "",
   sort: "relevancia",
   query: "",
@@ -19,7 +21,8 @@ export const state = {
 export const app = {};
 
 export const VIEWS = {
-  hoje: { label: "Hoje", icon: "hoje" },
+  capa: { label: "Capa", icon: "hoje" },
+  hoje: { label: "Lista", icon: "texto" },
   novas: { label: "Novas", icon: "novas" },
   "nao-lidas": { label: "Não lidas", icon: "naoLida" },
   salvos: { label: "Salvos", icon: "salvar" },
@@ -127,9 +130,9 @@ export function findItem(id) {
 
 export function viewLabel(view = state.view) {
   const [kind, name] = splitView(view);
-  if (kind === "grupo") return GROUPS[name]?.label || "Hoje";
+  if (kind === "grupo") return GROUPS[name]?.label || VIEWS.hoje.label;
   if (kind === "colecao") return name;
-  return VIEWS[kind]?.label || "Hoje";
+  return VIEWS[kind]?.label || VIEWS.hoje.label;
 }
 
 export const sourceName = (id) => ALL_SOURCES.find((source) => source.id === id)?.name || state.data.settings.customFeeds.find((feed) => feed.id === id)?.name || id;

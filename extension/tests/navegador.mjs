@@ -60,9 +60,46 @@ async function provar(nome) {
     await caso("primeira abertura: boas-vindas e notícias sem configurar nada", async () => {
       await aparece("#dialogo", "Bem-vindo");
       await p.clicar("#comecar");
-      await aparece("#lista-corpo", "Notícia oficial da rodada 1");
+      await aparece("#pagina", "Notícia oficial da rodada 1");
       await ate(async () => (await guardado("settings"))?.onboarded, "boas-vindas gravadas");
     }).catch((erro) => { console.log(p.erros); throw erro; });
+    const capa = () => p.avaliar(`return [...document.querySelectorAll("#pagina [data-id]")].map((n) => n.dataset.id)`);
+    await caso("capa: cada notícia uma vez só, com blocos por assunto", async () => {
+      const ids = await capa();
+      assert.ok(ids.length >= 4, String(ids.length));
+      assert.equal(new Set(ids).size, ids.length);
+      assert.match(await texto("#pagina h1"), /feira|sábado|domingo/i);
+      assert.equal(ids[0], await p.avaliar(`return document.querySelector("#pagina .manchete").dataset.id`));
+      await p.clicar("#pagina .bloco-assunto .ver-todas");
+      await ate(async () => (await linhas()) > 0, "lista do assunto");
+      await ir("capa");
+    });
+    await caso("capa: abrir ocupa a tela, J passa para a próxima e voltar devolve o lugar", async () => {
+      await p.avaliar(`document.querySelector("#pagina").scrollTop = 120`);
+      const antes = await p.avaliar(`return document.querySelector("#pagina").scrollTop`);
+      const [primeira] = await capa();
+      await p.avaliar(`document.querySelector("#pagina [data-id] .abrir").click()`);
+      await ate(() => p.avaliar(`return document.querySelector("#leitura").checkVisibility() && !document.querySelector("#lista").checkVisibility() && !document.querySelector("#pagina").checkVisibility()`), "leitura sozinha");
+      assert.equal(await p.avaliar(`return document.querySelector("#leitura").dataset.id`), primeira);
+      await p.tecla("j");
+      await ate(async () => (await p.avaliar(`return document.querySelector("#leitura").dataset.id`)) !== primeira, "próxima");
+      await p.tecla("Escape");
+      await ate(() => p.avaliar(`return document.querySelector("#pagina .manchete")?.checkVisibility()`), "capa de volta");
+      assert.equal(await p.avaliar(`return document.querySelector("#pagina").scrollTop`), antes);
+      assert.ok(await p.avaliar(`return document.activeElement.matches("#pagina .abrir")`), "o teclado fica na notícia aberta");
+    });
+    await caso("capa: foto que falha ou vem pequena sai, e a manchete segue de pé", async () => {
+      const antes = await guardado("snapshot");
+      const pequena = "https://exemplo.dev/pequena.png";
+      await p.avaliar(`const { "aiNews.snapshot": s } = await chrome.storage.local.get("aiNews.snapshot"); s.items = s.items.map((i) => ({ ...i, image: ${JSON.stringify(pequena)}, title: i.title + " título de repositório muito comprido".repeat(12), summary: "Resumo comprido o bastante para a manchete ter assunto e a Central saber do que se trata." })); await chrome.storage.local.set({ "aiNews.snapshot": s })`);
+      await ate(() => servidor.pedidos.some((pedido) => pedido.url === "/pequena.png"), "foto pedida");
+      await ate(() => p.avaliar(`return document.querySelector("#pagina .manchete .abrir") && !document.querySelector("#pagina .manchete img")`), "manchete sem foto");
+      assert.ok(await p.avaliar(`const m = document.querySelector("#pagina .manchete").getBoundingClientRect(), d = document.querySelector("#pagina .minuto").getBoundingClientRect(); return d.top >= m.bottom`), "sem foto, a coluna desce e não sobra vazio");
+      assert.ok(await p.avaliar(`return [...document.querySelectorAll("#pagina :is(.cartao, .titulo) .abrir")].every((n) => n.offsetHeight <= 4 * parseFloat(getComputedStyle(n).lineHeight) + 2)`), "título comprido para em 4 linhas");
+      await p.avaliar(`await chrome.storage.local.set({ "aiNews.snapshot": ${JSON.stringify(antes)} })`);
+      await ir("hoje");
+      await ate(async () => (await linhas()) > 3, "lista");
+    });
     await caso("topo sem domínio de uma fonte (defeito 11)", async () => {
       const fontes = await p.avaliar(`return [...document.querySelectorAll(".linha .fonte")].slice(0, 6).map((n) => n.innerText)`);
       assert.ok(fontes.filter((fonte) => fonte.startsWith("AWS")).length <= 3, fontes.join(", "));
@@ -172,11 +209,10 @@ async function provar(nome) {
       assert.ok(!JSON.stringify(await p.avaliar(`return await chrome.runtime.sendMessage({ type: "GET_STATE" })`)).includes("chave-de-teste"));
     });
     await caso("trocar de empresa não leva a chave antiga", async () => {
-      const antes = servidor.pedidos.length;
       await p.digitar("#ia-endereco", "https://blog.novo.teste/v1");
       await p.clicar("#ia-conectar");
       await aparece("#ia-situacao", "Cole a chave");
-      assert.ok(!servidor.pedidos.slice(antes).some((pedido) => pedido.cabecalhos.authorization));
+      assert.deepEqual(servidor.pedidos.filter((pedido) => pedido.host !== "ia.teste" && JSON.stringify(pedido).includes("chave-de-teste")).map(({ host, url }) => host + url), []);
     });
     await caso("com chave, a lista chega traduzida e a busca usa a tradução (defeito 7)", async () => {
       await ir("hoje");
@@ -352,6 +388,28 @@ async function provar(nome) {
       await ir("hoje");
       await ate(async () => { const fontes = await p.avaliar("return [...document.querySelectorAll('.linha .fonte')].map((n) => n.innerText).join()"); return fontes.includes("Tecnoblog") && !fontes.includes("AWS"); }, "AWS fora e o resto na lista");
     });
+    await caso("ajuste “abrir direto na lista” vale na próxima abertura", async () => {
+      await ir("ajustes");
+      await p.clicar("#sec-aparencia input[value=lista]");
+      await ate(async () => (await guardado("settings")).startView === "lista", "gravado");
+      const outra = await navegador.abrirPagina("dashboard.html");
+      await ate(() => outra.avaliar("return document.querySelectorAll('.linha').length > 0"), "lista na abertura").finally(outra.fechar);
+      await p.clicar("#sec-aparencia input[value=capa]");
+      await ate(async () => (await guardado("settings")).startView === "capa", "de volta");
+    });
+    await caso("leitura: botões com nome, o resto em “Mais”, tempo de leitura e progresso", async () => {
+      await ir("hoje");
+      await abrirNoticia("Girassol traduzido 0");
+      assert.match(await texto("#salvar"), /Salv/);
+      assert.ok(!await p.avaliar("return document.querySelector('#imprimir').checkVisibility()"));
+      await p.clicar("#mais");
+      await ate(() => p.avaliar("const r = document.querySelector('#imprimir').getBoundingClientRect(); return r.width > 0 && r.right <= innerWidth && r.left >= 0"), "menu aberto dentro da tela");
+      await p.clicar("#marcar-lida");
+      await ate(() => p.avaliar("return !document.querySelector('#imprimir').checkVisibility()"), "menu fecha depois da escolha");
+      if (await p.avaliar("return Boolean(document.querySelector('#ler-tudo'))")) await p.clicar("#ler-tudo");
+      await aparece(".materia-meta", "min de leitura");
+      assert.ok(await p.avaliar("return Boolean(document.querySelector('.progresso'))"));
+    });
     await caso("cópia de segurança sem chave nem endereço", async () => {
       const copia = await p.avaliar(`return JSON.stringify(await (await import(chrome.runtime.getURL("storage.mjs"))).buildBackup())`);
       assert.ok(copia.includes("escolas") && !copia.includes("chave-de-teste") && !copia.includes("ia.teste"));
@@ -368,7 +426,7 @@ async function provar(nome) {
       const sobras = [];
       for (const largura of [320, 380, 720, 900, 1440]) {
         await p.tamanho(largura, 900);
-        for (const view of ["hoje", "resumo", "videos", "ajustes", "perguntar"]) {
+        for (const view of ["capa", "hoje", "resumo", "videos", "ajustes", "perguntar"]) {
           await abrir(view);
           const sobra = await p.avaliar(`return Math.max(...[document.documentElement, ...document.querySelectorAll("#pagina, #lista-corpo, #leitura, #lista-topo")].map((n) => n.scrollWidth - n.clientWidth))`);
           if (sobra > 0) sobras.push(`${view} em ${largura}px: ${sobra}px`);
@@ -387,9 +445,10 @@ async function provar(nome) {
     });
     await p.tamanho(1440, 900);
     await caso("alvos de clique com 24 px e controles com nome", async () => {
-      for (const view of ["hoje", "ajustes", "perguntar"]) {
+      for (const view of ["capa", "hoje", "ajustes", "perguntar"]) {
         await p.avaliar(`document.querySelector('#menu [data-view="${view}"]').click()`);
-        const ruins = await p.avaliar(`return [...document.querySelectorAll("button, select, input, #leitura .botao")].filter((n) => n.checkVisibility() && n.id !== "cortina").filter((n) => { const r = (n.closest("label") || n).getBoundingClientRect(); const nome = n.getAttribute("aria-label") || n.innerText || n.closest("label")?.innerText; return r.height < 24 || r.width < 24 || !nome; }).map((n) => n.outerHTML.slice(0, 120))`);
+        // Linha fora do primeiro desenho ainda não tem tamanho.
+        const ruins = await p.avaliar(`await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))); return [...document.querySelectorAll("button, select, input, #leitura .botao")].filter((n) => n.checkVisibility() && n.id !== "cortina").filter((n) => { const r = (n.closest("label") || n).getBoundingClientRect(); const nome = n.getAttribute("aria-label") || n.innerText || n.closest("label")?.innerText; return r.height < 24 || r.width < 24 || !nome; }).map((n) => n.outerHTML.slice(0, 120))`);
         assert.deepEqual(ruins, [], `${view}: ${ruins.join(" ")}`);
       }
     });
@@ -401,7 +460,8 @@ async function provar(nome) {
       await p.clicar("#confirmar-apagar");
       await aparece("#dialogo", "Bem-vindo");
       await p.clicar("#comecar");
-      await aparece("#lista-corpo", "rodada 3");
+      await aparece("#pagina", "rodada 3");
+      await ir("hoje");
       assert.equal((await guardado("settings"))?.apiKey || "", "");
       assert.deepEqual(Object.keys(await guardado("saved") || {}), []);
     });
@@ -418,7 +478,7 @@ async function fotografar(p, nome) {
     await p.tema(tema);
     for (const largura of [380, 900, 1440]) {
       await p.tamanho(largura, 900);
-      for (const view of ["hoje", "resumo", "ajustes"]) {
+      for (const view of ["capa", "hoje", "resumo", "ajustes"]) {
         await p.avaliar(`document.querySelector('#menu [data-view="${view}"]').click(); if ("${view}" === "hoje" && ${largura} > 720) document.querySelector(".linha-abrir").click(); document.querySelector("#aviso").hidden = true`);
         await esperar(250);
         writeFileSync(join(pastaCapturas, `${nome}-${view}-${largura}-${tema}.png`), await p.capturar());

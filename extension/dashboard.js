@@ -6,17 +6,18 @@ import { busy, button, el, iconButton, plural, send, toast } from "./ui/dom.mjs"
 import { renderMenu } from "./ui/menu.mjs";
 import { renderList, renderListHeader, scrollToSelected, visibleIds } from "./ui/list.mjs";
 import { renderReader } from "./ui/reader.mjs";
+import { frontIds, frontPage } from "./ui/capa.mjs";
 import { askPage, digestPage, showDigest, videosPage } from "./ui/pages.mjs";
 import { goTo, redraw, settingsPage } from "./ui/settings.mjs";
 import { translateFeed } from "./ui/ai.mjs";
 import { stopSpeaking } from "./ui/voice.mjs";
 import { welcome } from "./ui/welcome.mjs";
 
-const PAGES = { resumo: digestPage, videos: videosPage, perguntar: askPage, ajustes: settingsPage };
+const PAGES = { capa: frontPage, resumo: digestPage, videos: videosPage, perguntar: askPage, ajustes: settingsPage };
 const root = document.getElementById("app");
 const page = document.getElementById("pagina");
 const dialog = document.getElementById("dialogo");
-const isPage = () => Object.hasOwn(PAGES, state.view);
+const isPage = () => Object.hasOwn(PAGES, state.view) && !state.reading;
 
 let normalWindow = null;
 let inTab = true;
@@ -32,17 +33,17 @@ function drawPage() {
 }
 
 function layout() {
-  document.getElementById("lista").hidden = isPage();
+  document.getElementById("lista").hidden = isPage() || state.reading;
   document.getElementById("leitura").hidden = isPage();
   page.hidden = !isPage();
-  if (isPage()) root.dataset.tela = "pagina"; else if (root.dataset.tela === "pagina") root.dataset.tela = "lista";
+  if (isPage()) root.dataset.tela = "pagina"; else if (state.reading) root.dataset.tela = "materia"; else if (["pagina", "materia"].includes(root.dataset.tela)) root.dataset.tela = "lista";
 }
 
 app.render = () => {
   renderMenu();
   layout();
   if (isPage()) { drawPage(); return; }
-  renderList();
+  if (!state.reading) renderList();
   renderReader();
 };
 
@@ -50,6 +51,7 @@ app.go = (view, section) => {
   stopSpeaking();
   const changed = state.view !== view;
   state.view = view;
+  state.reading = false;
   root.classList.remove("menu-aberto");
   if (!isPage()) { state.query = ""; state.topic = ""; root.dataset.tela = "lista"; }
   layout();
@@ -63,17 +65,27 @@ app.go = (view, section) => {
 // Mostra o erro e diz se deu certo: ninguém anuncia sucesso do que não gravou.
 const quiet = (promise) => promise.then(() => true, (error) => { toast(error.message); return false; });
 
+let frontScroll = 0;
+
 app.select = (id, { open = false } = {}) => {
   if (state.selectedId !== id) stopSpeaking();
   state.selectedId = id;
-  if (open) root.dataset.tela = "leitura";
+  if (state.view === "capa") { if (!state.reading) frontScroll = page.scrollTop; state.reading = true; } else if (open) root.dataset.tela = "leitura";
   if (!isRead(id)) { state.data.readIds = [...state.data.readIds, id]; quiet(send("MARK_READ", { ids: [id] })).then((ok) => { if (!ok) { state.data.readIds = state.data.readIds.filter((entry) => entry !== id); app.render(); } }); }
   app.render();
   scrollToSelected();
-  if (open && matchMedia("(max-width: 720px)").matches) document.getElementById("leitura").focus({ preventScroll: true });
+  if (state.reading || (open && matchMedia("(max-width: 720px)").matches)) document.getElementById("leitura").focus({ preventScroll: true });
 };
 
 app.back = () => {
+  if (state.reading) {
+    stopSpeaking();
+    state.reading = false;
+    app.render();
+    page.scrollTop = frontScroll;
+    (document.getElementById(`capa-${state.selectedId}`) || page).focus({ preventScroll: true });
+    return;
+  }
   root.dataset.tela = "lista";
   document.querySelector(".linha.ativa .linha-abrir")?.focus();
 };
@@ -130,7 +142,7 @@ app.mute = (item) => {
 };
 
 app.openMenu = () => { root.classList.add("menu-aberto"); document.querySelector("#menu button").focus(); };
-const closeMenu = () => { if (!root.classList.contains("menu-aberto")) return false; root.classList.remove("menu-aberto"); document.getElementById("abrir-menu")?.focus(); return true; };
+const closeMenu = () => { if (!root.classList.contains("menu-aberto")) return false; root.classList.remove("menu-aberto"); [...document.querySelectorAll(".so-estreito")].find((node) => node.checkVisibility())?.focus(); return true; };
 document.getElementById("cortina").addEventListener("click", closeMenu);
 
 app.dialog = (title, ...content) => {
@@ -167,16 +179,17 @@ app.reload = async () => {
 };
 
 function move(step) {
-  const ids = visibleIds();
-  if (isPage() || !ids.length) return;
+  const front = state.view === "capa";
+  const ids = front ? frontIds() : visibleIds();
+  if ((isPage() && !front) || !ids.length) return;
   const at = ids.indexOf(state.selectedId);
   const next = ids[at < 0 ? 0 : Math.min(ids.length - 1, Math.max(0, at + step))];
-  if (next !== state.selectedId || root.dataset.tela === "lista") app.select(next, { open: root.dataset.tela === "leitura" });
+  if (next !== state.selectedId || ["lista", "pagina"].includes(root.dataset.tela)) app.select(next, { open: root.dataset.tela === "leitura" });
 }
 
 const SHORTCUTS = {
   j: () => move(1), k: () => move(-1), r: () => app.refresh(), "?": () => app.showShortcuts(),
-  "/": () => { if (isPage()) app.go("hoje"); root.dataset.tela = "lista"; document.getElementById("busca").focus(); },
+  "/": () => { if (isPage() || state.reading) app.go("hoje"); root.dataset.tela = "lista"; document.getElementById("busca").focus(); },
   s: (item) => item && app.toggleSaved(item), m: (item) => item && app.toggleRead(item.id),
   o: (item) => item?.url && document.querySelector(".leitura-barra a")?.click(),
 };
@@ -187,7 +200,7 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     if (closeMenu()) return;
     if (typing) { event.target.blur(); return; }
-    if (root.dataset.tela === "leitura") app.back();
+    if (["leitura", "materia"].includes(root.dataset.tela)) app.back();
     return;
   }
   if (typing) return;
@@ -242,13 +255,14 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (state.view === "ajustes") { if (fields.has("health") && !page.querySelector("input:focus") && !hasDraft("#sec-fontes")) redraw("fontes"); return; }
     if (state.view === "perguntar" || page.querySelector("iframe")) return;
     if (isPage()) { drawPage(); return; }
+    if (state.reading) { renderReader(); return; }
     if ((fields.has("snapshot") || fields.has("health")) && document.activeElement?.id !== "busca") renderListHeader();
     renderList();
     renderReader();
   });
 });
 
-document.addEventListener("visibilitychange", () => { if (!document.hidden && state.data) { send("VISITED").catch(() => {}); if (!isPage()) renderList(); } });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && state.data) { send("VISITED").catch(() => {}); if (!isPage() && !state.reading) renderList(); } });
 window.addEventListener("focus", findNormalWindow);
 window.addEventListener("pagehide", stopSpeaking);
 
@@ -258,7 +272,7 @@ async function start() {
   inTab = Boolean(await chrome.tabs.getCurrent());
   await findNormalWindow();
   app.applyAppearance();
-  app.go("hoje");
+  app.go(state.data.settings.startView === "lista" ? "hoje" : "capa");
   openFromHash();
   if (!state.data.settings.onboarded) welcome();
   send("VISITED").catch(() => {});

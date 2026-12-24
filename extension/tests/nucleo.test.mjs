@@ -351,6 +351,7 @@ test("link da Folha vai direto para a matéria, sem o contador de cliques", asyn
 test("português é reconhecido, inglês e espanhol não", () => {
   assert.equal(looksPortuguese("A empresa não divulgou uma data para a atualização"), true);
   assert.equal(looksPortuguese("The company did not announce a date for the update"), false);
+  assert.equal(looksPortuguese("The story of Dos Equis and the COM port, with notes for the Das Keyboard"), false, "nome próprio não faz o texto virar português");
   assert.equal(looksPortuguese("La empresa lanzó una actualización para los modelos"), false);
 });
 

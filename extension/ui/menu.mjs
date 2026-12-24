@@ -27,7 +27,7 @@ export function renderMenu() {
   const groups = Object.entries(GROUPS).filter(([id]) => total[`grupo:${id}`] || state.view === `grupo:${id}`);
   const nodes = [
     brand,
-    ...["hoje", "novas", "nao-lidas", "resumo", "videos"].map((view) => item(view, VIEWS[view].label, VIEWS[view].icon, total[view])),
+    ...["capa", "hoje", "novas", "nao-lidas", "resumo", "videos"].map((view) => item(view, VIEWS[view].label, VIEWS[view].icon, total[view])),
     item("perguntar", "Perguntar à IA", "perguntar"),
     savedTitle,
     item("salvos", VIEWS.salvos.label, VIEWS.salvos.icon, total.salvos),

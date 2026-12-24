@@ -80,7 +80,7 @@ const EMPTY = {
   leituras: ["leitura", "Nenhuma análise ainda", "Abra uma notícia e escolha “Analisar com IA”. O resultado fica guardado aqui."],
 };
 
-function emptyState() {
+export function emptyState() {
   const { snapshot, settings } = state.data;
   const [kind] = state.view.split(":");
   if (state.query || state.topic) return message("busca", "Nada encontrado", "Tente outra palavra ou outro tema.", button("Limpar a busca", () => { state.query = ""; state.topic = ""; renderListHeader(); renderList(); }));

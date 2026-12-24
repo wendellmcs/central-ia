@@ -29,6 +29,8 @@ const ICONS = {
   leitura: "M12 7c-2-1.5-4.5-2-8-2v12c3.5 0 6 .5 8 2 2-1.5 4.5-2 8-2V5c-3.5 0-6 .5-8 2zM12 7v12",
   baixar: "M12 4v11M8 11.5 12 15l4-3.5M5 19h14",
   imprimir: "M7 9V4h10v5M7 17H4V9h16v8h-3M7 14h10v6H7z",
+  seguir: "M9.5 5.5 16 12l-6.5 6.5",
+  mais: "M6 12h.01M12 12h.01M18 12h.01",
   alerta: "M12 4 3 19h18zM12 10v4M12 16.5h.01",
 };
 

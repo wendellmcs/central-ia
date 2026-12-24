@@ -56,7 +56,7 @@ async function medir(nome) {
       await p.avaliar("await chrome.storage.local.remove(['aiNews.translations', 'aiNews.readIds'])");
       await p.cdp("Page.reload");
       const abertura = await ate(() => p.avaliar("return window.primeira"), "primeira notícia");
-      if (await p.avaliar("return Boolean(document.querySelector('#menu [data-view=lista]'))")) await p.clicar("#menu [data-view=lista]");
+      await p.clicar("#menu [data-view=hoje]");
       await ate(async () => (await p.avaliar("return document.querySelectorAll('.linha').length")) >= 200, "lista inteira");
       await esperar(500);
       const teclas = await gasto(() => p.avaliar(`for (let n = 0; n < 30; n += 1) { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true })); await new Promise((r) => requestAnimationFrame(() => setTimeout(r))); }`));

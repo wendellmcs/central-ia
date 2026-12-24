@@ -56,7 +56,9 @@ export function isAboutAi(title = "") {
 
 // Fonte adicionada pela pessoa não declara idioma: sem isto, blog brasileiro seria "traduzido" para português.
 export function looksPortuguese(text = "") {
-  return (String(text).match(/(?<!\p{L})(?:não|uma|você|também|são|pela|pelo|dos|das|com|em|à|às)(?!\p{L})|(?:ção|ções)(?!\p{L})/giu) || []).length >= 2;
+  const count = (words) => (String(text).match(words) || []).length;
+  const portuguese = count(/(?<!\p{L})(?:não|uma|você|também|são|pela|pelo|dos|das|com|em|à|às)(?!\p{L})|(?:ção|ções)(?!\p{L})/giu);
+  return portuguese >= 2 && portuguese > count(/(?<!\p{L})(?:the|and|of|with|for|from|to|is)(?!\p{L})/giu);
 }
 
 function safeHttpUrl(value = "") {

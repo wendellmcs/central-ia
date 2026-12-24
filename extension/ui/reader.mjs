@@ -60,17 +60,31 @@ async function share(item) {
   return undefined;
 }
 
+// O navegador fecha o menu com Esc ou clique fora; aqui só se decide onde ele abre.
+function moreMenu(...choices) {
+  const menu = el("div.mais-menu", { id: "mais-menu", popover: "auto" }, ...choices.filter(Boolean).map(([iconName, label, id, run]) => button(label, (event) => { menu.hidePopover(); opener.focus(); run(event); }, { iconName, kind: "texto", id })));
+  const opener = button("Mais", null, { iconName: "mais", kind: "texto", id: "mais", popoverTargetElement: menu, "aria-haspopup": "true" });
+  menu.addEventListener("toggle", ({ newState }) => { if (newState === "open") menu.querySelector("button").focus(); });
+  menu.addEventListener("beforetoggle", () => {
+    const { left, bottom } = opener.getBoundingClientRect();
+    menu.style.top = `${bottom + 4}px`;
+    menu.style.left = `${Math.max(8, Math.min(left, innerWidth - 288))}px`;
+  });
+  return [opener, menu];
+}
+
 function toolbar(item) {
   const saved = isSaved(item.id), read = isRead(item.id), speaking = speakingId() === item.id;
   return el("div.leitura-barra", {},
-    iconButton("voltar", "Voltar para a lista", app.back, { className: "botao-icone voltar" }),
-    iconButton("salvar", saved ? "Remover dos salvos (S)" : "Salvar (S)", () => app.toggleSaved(item), { "aria-pressed": String(saved), id: "salvar" }),
-    iconButton(read ? "naoLida" : "lida", read ? "Marcar como não lida (M)" : "Marcar como lida (M)", () => app.toggleRead(item.id), { id: "marcar-lida" }),
-    canSpeak() && iconButton(speaking ? "parar" : "ouvir", speaking ? "Parar de ouvir" : "Ouvir em voz alta", () => listen(item), { id: "ouvir" }),
-    item.url && iconButton("copiar", "Copiar o link", (event) => busy(event.currentTarget, () => copy(item.url)), { id: "copiar-link" }),
-    item.url && iconButton("compartilhar", "Compartilhar", (event) => busy(event.currentTarget, () => share(item)), { id: "compartilhar" }),
-    iconButton("imprimir", "Imprimir ou salvar em PDF", () => window.print(), { id: "imprimir" }),
-    iconButton("silenciar", "Silenciar assunto ou fonte", () => app.mute(item), { id: "silenciar" }),
+    iconButton("voltar", state.reading ? "Voltar para a capa (Esc)" : "Voltar para a lista", app.back, { className: "botao-icone voltar", id: "voltar" }),
+    button(saved ? "Salva" : "Salvar", () => app.toggleSaved(item), { iconName: "salvar", kind: "texto", "aria-pressed": String(saved), title: saved ? "Remover dos salvos (S)" : "Salvar (S)", id: "salvar" }),
+    canSpeak() && button(speaking ? "Parar" : "Ouvir", () => listen(item), { iconName: speaking ? "parar" : "ouvir", kind: "texto", id: "ouvir" }),
+    ...moreMenu(
+      [read ? "naoLida" : "lida", read ? "Marcar como não lida" : "Marcar como lida", "marcar-lida", () => app.toggleRead(item.id)],
+      item.url && ["copiar", "Copiar o link", "copiar-link", () => busy(null, () => copy(item.url))],
+      item.url && ["compartilhar", "Compartilhar", "compartilhar", () => busy(null, () => share(item))],
+      ["imprimir", "Imprimir ou salvar em PDF", "imprimir", () => window.print()],
+      ["silenciar", "Silenciar assunto ou fonte", "silenciar", () => app.mute(item)]),
     el("span.espaco"),
     item.url && link(item.url, "Abrir original", { className: "botao secundario", title: "Abrir no site (O)" }));
 }
@@ -202,9 +216,11 @@ export function renderReader(force = false) {
   const focused = box().contains(document.activeElement) ? document.activeElement : null;
   const reading = readingOf(item.id);
   const article = articles.get(item.id);
+  // Ritmo comum de leitura em silêncio: 200 palavras por minuto.
+  const minutes = article && Math.max(1, Math.round(article.blocks.reduce((sum, { text }) => sum + text.split(/\s+/).length, 0) / 200));
   box().dataset.id = item.id;
-  box().replaceChildren(toolbar(item), el("div.materia", {},
-    el("div.materia-meta", {}, item.source && el("strong", {}, item.source), el("span", {}, kindLabel(item)), item.publishedAt && timeTag(item.publishedAt), item.comments > 0 && el("span", {}, plural(item.comments, "comentário", "comentários"))),
+  box().replaceChildren(toolbar(item), article ? el("div.progresso", { "aria-hidden": "true" }) : "", el("div.materia", {},
+    el("div.materia-meta", {}, item.source && el("strong", {}, item.source), el("span", {}, kindLabel(item)), item.publishedAt && timeTag(item.publishedAt), minutes && el("span", {}, `${minutes} min de leitura`), item.comments > 0 && el("span", {}, plural(item.comments, "comentário", "comentários"))),
     el("h1", { lang: seen.translated || item.lang === "pt" ? undefined : foreignLang(item) }, seen.title),
     translationNote(item),
     safeImage(item.image, "materia-foto"),

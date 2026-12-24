@@ -13,6 +13,7 @@ Exige versão 123 ou mais nova do navegador. Para atualizar, troque os arquivos 
 
 ## O que ela faz
 
+- **Capa:** a manchete, os destaques e um bloco por assunto, com “Ouvir o dia”. Prefere a lista direto? Em Ajustes, escolha onde a Central começa.
 - **Ler:** menu, lista e leitura lado a lado, texto completo quando o site permite, voz alta, vídeos do YouTube, temas claro e escuro.
 - **Achar:** busca, assuntos, ordem por relevância, data ou comentários, e filtro por origem. A mesma notícia em vários sites aparece uma vez, com todos os links.
 - **Guardar:** salvos com coleções e anotações, que continuam lá depois que a notícia sai da lista.

@@ -348,6 +348,7 @@ function lookSection() {
   return [
     el("h3", {}, "Tema"), radios("theme", { system: "Do sistema", light: "Claro", dark: "Escuro" }),
     el("h3", {}, "Letra da leitura"), radios("readingSize", { normal: "Normal", grande: "Grande" }),
+    el("h3", {}, "A Central começa em"), radios("startView", { capa: "Capa", lista: "Lista" }),
     el("h3", {}, "Ao clicar no ícone, abrir em"), radios("openMode", { janela: "Janela própria", aba: "Aba", painel: "Painel lateral" }),
     el("div.acoes", {}, button("Mudar os atalhos do navegador", () => chrome.tabs.create({ url: "chrome://extensions/shortcuts" })), button("Ver atalhos do teclado", app.showShortcuts)),
   ];
