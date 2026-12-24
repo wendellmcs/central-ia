@@ -681,7 +681,9 @@ test("agrupar 600 notícias em assuntos leva menos de 50 ms", () => {
   groupStories(items);
   return performance.now() - start;
   }));
-  assert.ok(spent < 50, `levou ${spent.toFixed(0)} ms`);
+  // As máquinas do GitHub são mais lentas e variam: lá o limite dobra. A versão que comparava todas com todas levava 262 ms.
+  const limit = process.env.GITHUB_ACTIONS ? 100 : 50;
+  assert.ok(spent < limit, `levou ${spent.toFixed(0)} ms, limite de ${limit}`);
 });
 
 test("sem banco para as antigas, a coleta segue normal; o prazo de guarda aceita só os três valores", async () => {

@@ -100,7 +100,9 @@ export function freeAiPanel(onReady) {
   const box = el("div.campo", {}, el("ul", {}, ...FREE.map(([, label]) => el("li", {}, `${label}: `, el("span.suave", {}, "verificando se o navegador oferece…")))), el("div.acoes", {}, waiting), note());
   const draw = async () => {
     const found = await Promise.all(FREE.map(async ([kind, label]) => ({ kind, label, status: await browserAvailability(kind) })));
-    if (box.offsetHeight) box.style.minHeight ||= `${box.offsetHeight}px`;
+    // Altura exata: `offsetHeight` arredonda, e o painel crescia meio pixel.
+    const { height } = box.getBoundingClientRect();
+    if (height) box.style.minHeight ||= `${height}px`;
     const usable = found.filter(({ status }) => status !== "unavailable");
     if (!usable.some(({ kind }) => kind === "translator")) {
       box.replaceChildren(el("p", {}, "Este navegador não oferece a tradução grátis. Ela existe no Chrome e no Edge recentes, em computador com espaço livre. Dá para usar uma chave de IA no lugar."));

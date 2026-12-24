@@ -914,9 +914,16 @@ async function provar(nome) {
     });
     await caso("ajustes: o que chega depois não tira o botão de baixo do clique", async () => {
       await ir("capa");
-      await ir("ajustes");
-      const desvio = await p.avaliar(`const b = document.querySelector("#apagar-tudo"); b.scrollIntoView({ block: "center" }); const antes = b.getBoundingClientRect().top, vazio = !document.querySelector("#antigas-total").textContent; await new Promise((r) => setTimeout(r, 600)); return [vazio, Math.round(b.getBoundingClientRect().top - antes)]`);
-      assert.deepEqual(desvio, [false, 0]);
+      // A IA grátis responde depois da medida: sem o atraso, o salto de meio pixel do painel só aparecia em máquina lenta.
+      await p.avaliar(`window.tradutorDeAntes = Object.getOwnPropertyDescriptor(globalThis, "Translator"); Object.defineProperty(globalThis, "Translator", { configurable: true, value: { availability: () => new Promise((pronto) => setTimeout(pronto, 700, "downloadable")) } })`);
+      try {
+        await ir("ajustes");
+        const [vazio, esperando, antes] = await p.avaliar(`const b = document.querySelector("#apagar-tudo"); b.scrollIntoView({ block: "center" }); return [!document.querySelector("#antigas-total").textContent, !document.querySelector("#ligar-gratis"), b.getBoundingClientRect().top]`);
+        assert.deepEqual([vazio, esperando], [false, true]);
+        await ate(() => p.avaliar(`return Boolean(document.querySelector("#ligar-gratis"))`), "IA grátis oferecida");
+        await esperar(200);
+        assert.equal(await p.avaliar(`return document.querySelector("#apagar-tudo").getBoundingClientRect().top`), antes, "nem meio pixel");
+      } finally { await p.avaliar(`if (window.tradutorDeAntes) Object.defineProperty(globalThis, "Translator", window.tradutorDeAntes); else delete globalThis.Translator`); }
     });
     await caso("apagar tudo e voltar a funcionar (defeito 2)", async () => {
       await ir("ajustes");
