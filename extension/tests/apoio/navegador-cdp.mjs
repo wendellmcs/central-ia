@@ -86,7 +86,8 @@ export async function abrirNavegador({ nome, extensao, porta }) {
     ...(nome === "edge" ? ["--edge-skip-compat-layer-relaunch"] : []),
     // Sem porta, o navegador usa a internet de verdade.
     ...(porta ? ["--ignore-certificate-errors", `--host-resolver-rules=MAP * 127.0.0.1:${porta}`] : []),
-    "--window-size=1440,900", "about:blank",
+    // Mais alta que o maior tamanho que os testes pedem: uma tela simulada maior que a janela de verdade deixa o rodapé fora dela.
+    "--window-size=1440,1100", "about:blank",
   ], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
 
   let contador = 0, resto = "";

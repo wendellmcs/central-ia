@@ -45,6 +45,8 @@ async function provar(nome) {
   };
   try {
     const p = await navegador.abrirPagina("dashboard.html");
+    // O mesmo tamanho do começo ao fim, em qualquer sistema: a parte da janela que sobra para a página muda de um para outro.
+    await p.tamanho(1440, 900);
     const texto = (seletor) => p.avaliar(`return document.querySelector(${JSON.stringify(seletor)})?.innerText ?? null`);
     const aparece = (seletor, trecho) => ate(async () => (await texto(seletor))?.includes(trecho), `"${trecho}" em ${seletor}`);
     const some = (seletor, trecho) => ate(async () => (await texto(seletor))?.includes(trecho) === false, `"${trecho}" sair de ${seletor}`);
