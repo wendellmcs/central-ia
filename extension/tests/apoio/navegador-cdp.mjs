@@ -183,6 +183,8 @@ export async function abrirNavegador({ nome, extensao, porta }) {
             window.toqueDoTeste = null;
             // A Central pode ter trocado o alvo por outro igual: procura de novo. Só vale ele ou o que estava no ponto medido: o espaço vazio em volta quer dizer que a tela se moveu.
             addEventListener("pointerdown", ({ target }) => { const atual = document.querySelector(${JSON.stringify(seletor)}); window.toqueDoTeste = { certo: target === topo || Boolean(atual?.contains(target)), onde: target.outerHTML.slice(0, 120) + " (era " + medida + ", agora " + innerWidth + "x" + innerHeight + " e o alvo em y " + Math.round(atual?.getBoundingClientRect().y) + ")" }; }, { capture: true, once: true });
+            // Onde o botão foi solto e onde o clique nasceu: é o que explica um clique que chegou e não fez efeito.
+            for (const [evento, campo] of [["pointerup", "soltou"], ["click", "clicou"]]) addEventListener(evento, ({ target }) => { if (window.toqueDoTeste) window.toqueDoTeste[campo] = target.outerHTML.slice(0, 100); }, { capture: true, once: true });
           }
           return noAlvo(topo) ? { x, y } : { motivo: "coberto por " + topo.outerHTML.slice(0, 120) + " (" + medida + ")" };`);
         motivo = lido.motivo;
@@ -198,6 +200,14 @@ export async function abrirNavegador({ nome, extensao, porta }) {
         return pagina.clicar(seletor, tentativa + 1);
       }
       if (toque && !toque.certo) throw new Error(`o clique em ${seletor} caiu em ${toque.onde}`);
+      pagina.ultimoClique = toque && { seletor, ...toque };
+      // Apertou e o soltar não chegou: também é do ambiente. Só o soltar se repete, uma vez; o clique inteiro, nunca.
+      if (toque && !toque.soltou) {
+        console.log(`${nome}: o soltar do clique em ${seletor} não chegou à página; soltando de novo`);
+        await esperar(200);
+        await pagina.cdp("Input.dispatchMouseEvent", { type: "mouseReleased", ...ponto, button: "left", clickCount: 1 });
+        pagina.ultimoClique = { seletor, soltouDeNovo: true, ...await pagina.avaliar("return window.toqueDoTeste").catch(() => ({})) };
+      }
     };
     pagina.digitar = async (seletor, texto) => {
       await pagina.avaliar(`const c = document.querySelector(${JSON.stringify(seletor)}); c.focus(); c.select?.();`);

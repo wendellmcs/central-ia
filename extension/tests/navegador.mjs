@@ -52,7 +52,7 @@ async function provar(nome) {
     // A tela anterior fica guardada e escondida: sem conferir a troca, o teste leria a tela errada.
     const ir = async (view) => {
       await p.clicar(`#menu [data-view="${view}"]`);
-      await ate(() => p.avaliar(`return document.querySelector('#menu [data-view="${view}"]').getAttribute("aria-current") === "page"`), `menu recebeu o clique e abriu ${view}`);
+      await ate(() => p.avaliar(`return document.querySelector('#menu [data-view="${view}"]').getAttribute("aria-current") === "page"`), `menu recebeu o clique e abriu ${view}`).catch(async (erro) => { throw new Error(`${erro.message}; clique: ${JSON.stringify(p.ultimoClique)}; tela marcada: ${await p.avaliar(`return document.querySelector('#menu [aria-current="page"]')?.dataset.view`).catch(() => "?")}`); });
     };
     const linhas = () => p.avaliar("return document.querySelectorAll('.linha').length");
     const ativa = () => p.avaliar("return document.querySelector('.linha.ativa')?.dataset.id");
