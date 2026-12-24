@@ -2,9 +2,10 @@
 import { ALL_SOURCES, OPENAI, SOURCE_IDS, askAi, buildChatUrl, canonicalUrl, failureText, isLocalEndpoint } from "../sources.mjs";
 import { learned } from "../gosto.mjs";
 import { archiveSize } from "../arquivo.mjs";
-import { buildBackup, estimatePeriodCost, getSettings } from "../storage.mjs";
+import { VOICE_RATES, buildBackup, estimatePeriodCost, getSettings } from "../storage.mjs";
 import { browserAvailability, browserSession, hasOwnAi, translateFeed } from "./ai.mjs";
-import { fileName, fromOpml, toMarkdown, toOpml } from "./files.mjs";
+import { fileName, fromOpml, savedNotes, toMarkdown, toOpml } from "./files.mjs";
+import { canSpeak, play, voicesFor } from "./voice.mjs";
 import { app, shown, state, taste } from "./state.mjs";
 import { busy, button, download, el, formatNumber, iconButton, link, plural, send, timeAgo, toast } from "./dom.mjs";
 import { pageFrame } from "./pages.mjs";
@@ -29,12 +30,12 @@ const check = (key, label, help) => el("label.chave", {},
 const radios = (key, options) => el("div.opcoes", { role: "radiogroup" }, ...Object.entries(options).map(([value, label]) => el("label", {},
   el("input", { type: "radio", name: key, value, checked: settings()[key] === value, onchange: () => saveNow({ [key]: value }, () => document.getElementsByName(key).forEach((input) => { input.checked = input.value === settings()[key]; })) }), label)));
 
-const select = (key, label, options, help) => {
+const select = (key, label, options, help, cast = Number) => {
   const current = settings()[key];
   // Valor gravado por outra versão pode não estar na lista: aparece mesmo assim, em vez de mostrar outro.
   const known = options.some(([value]) => value === current) ? options : [[current, String(current)], ...options];
   return el("label.campo", {}, el("span", {}, label),
-    el("select", { id: `aj-${key}`, onchange: ({ target }) => saveNow({ [key]: Number(target.value) }, () => { target.value = settings()[key]; }) }, ...known.map(([value, text]) => el("option", { value, selected: value === current }, text))),
+    el("select", { id: `aj-${key}`, onchange: ({ target }) => saveNow({ [key]: cast(target.value) }, () => { target.value = settings()[key]; }) }, ...known.map(([value, text]) => el("option", { value, selected: value === current }, text))),
     help && el("small", {}, help));
 };
 
@@ -365,10 +366,21 @@ function mutedSection() {
   return [el("p.suave", {}, "Notícias com estas palavras não aparecem na lista, nos avisos nem no resumo."), ...terms("mutedTerms", "Palavra ou expressão", "Ex.: criptomoeda", "silenciados")];
 }
 
+function voiceFields() {
+  if (!canSpeak()) return [];
+  const voices = voicesFor("pt-BR").map((voice) => [voice.name, `${voice.name}${voice.localService ? "" : " (pela internet: recebe o texto lido)"}`]);
+  return [el("h3", {}, "Voz alta"), el("div.linha-campos", {},
+    select("voiceRate", "Velocidade", VOICE_RATES.map((rate) => [rate, `${rate.toLocaleString("pt-BR")}×`])),
+    select("voiceName", "Voz em português", [["", "Escolher sozinha"], ...voices], "", String),
+    button("Ouvir um exemplo", () => play("exemplo", [{ title: "Exemplo de voz", lang: "pt-BR", text: "Esta é a voz que lê as notícias para você." }]), { iconName: "ouvir", id: "ouvir-exemplo" })),
+  !voices.length && el("p.ajuda", {}, "Este computador não tem voz em português instalada. Você pode baixar uma nos ajustes de fala do sistema.")];
+}
+
 function lookSection() {
   return [
     el("h3", {}, "Tema"), radios("theme", { system: "Do sistema", light: "Claro", dark: "Escuro" }),
     el("h3", {}, "Letra da leitura"), radios("readingSize", { normal: "Normal", grande: "Grande" }),
+    ...voiceFields(),
     el("h3", {}, "A Central começa em"), radios("startView", { capa: "Capa", lista: "Lista" }),
     el("h3", {}, "Ao clicar no ícone, abrir em"), radios("openMode", { janela: "Janela própria", aba: "Aba", painel: "Painel lateral" }),
     el("div.acoes", {}, button("Mudar os atalhos do navegador", () => chrome.tabs.create({ url: "chrome://extensions/shortcuts" })), button("Ver atalhos do teclado", app.showShortcuts)),
@@ -379,12 +391,11 @@ function lookSection() {
 function exportSaved() {
   const entries = Object.values(state.data.saved);
   if (!entries.length) { toast("Você ainda não salvou notícias."); return; }
-  const notes = new Map(entries.map((entry) => [entry.item.id, entry.note]));
-  download(fileName("salvos", "md"), toMarkdown("Notícias salvas", entries.map(({ item }) => ({ ...item, ...shown(item) })), (item) => (notes.get(item.id) ? `\n\n> ${notes.get(item.id).replace(/\n/g, "\n> ")}` : "")), "text/markdown");
+  download(fileName("salvos", "md"), toMarkdown("Notícias salvas", entries.map(({ item }) => ({ ...item, ...shown(item) })), (item) => savedNotes(state.data.saved[item.id])), "text/markdown");
 }
 
 function confirmErase() {
-  app.dialog("Apagar tudo deste navegador?", el("p", {}, "Somem os salvos, as anotações, os resumos, as notícias antigas, as fontes que você adicionou, os ajustes e a chave de IA. Não dá para desfazer. Se quiser guardar algo, baixe uma cópia antes."),
+  app.dialog("Apagar tudo deste navegador?", el("p", {}, "Somem os salvos, as anotações, os trechos marcados, os resumos, as notícias antigas, as fontes que você adicionou, os ajustes e a chave de IA. Não dá para desfazer. Se quiser guardar algo, baixe uma cópia antes."),
     el("div.acoes", {}, button("Apagar tudo", (event) => busy(event.currentTarget, async () => {
       await send("CLEAR_LOCAL_DATA");
       localStorage.removeItem("central-ia.tema");

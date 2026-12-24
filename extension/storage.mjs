@@ -1,4 +1,4 @@
-import { youtubeChannelIdFromUrl } from './sources.mjs';
+import { canonicalUrl, youtubeChannelIdFromUrl } from './sources.mjs';
 
 export const STORAGE_KEYS = Object.freeze({
   settings: "aiNews.settings",
@@ -53,7 +53,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   mutedTerms: [],
   followTerms: [],
   learn: true,
+  voiceRate: 1,
+  voiceName: "",
 });
+
+export const VOICE_RATES = [0.75, 1, 1.25, 1.5, 2];
 
 // Fontes da versão 0.1: quem já tinha escolhas salvas mantém as dela e ganha as novas ligadas.
 const FIRST_SOURCES = ["openai", "google-ai", "deepmind", "huggingface", "microsoft-research", "nvidia-ai", "aws-ml", "mistral", "techcrunch-ai"];
@@ -69,6 +73,10 @@ const MAX_CUSTOM_FEEDS = 40;
 const MAX_USAGE_ENTRIES = 120;
 
 const MAX_SAVED = 500;
+
+const MAX_QUOTES = 40;
+
+const MAX_QUOTE_LENGTH = 1500;
 
 const MAX_DIGESTS = 30;
 
@@ -217,6 +225,8 @@ export function normalizeSettings(input = {}, feedIds = []) {
     badge: input.badge !== false,
     digestEnabled: input.digestEnabled !== false,
     learn: input.learn !== false,
+    voiceRate: oneOf(Number(input.voiceRate), VOICE_RATES, DEFAULT_SETTINGS.voiceRate),
+    voiceName: String(input.voiceName ?? "").slice(0, 200),
     followTerms: normalizeWatchTerms(input.followTerms),
     digestTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(input.digestTime) ? input.digestTime : DEFAULT_SETTINGS.digestTime,
     onboarded: input.onboarded === true,
@@ -428,6 +438,16 @@ function compactItem(value) {
   };
 }
 
+const place = (value) => Math.max(0, Math.trunc(Number(value)) || 0);
+function normalizeQuotes(input) {
+  const quotes = new Map();
+  for (const quote of Array.isArray(input) ? input : []) {
+    const text = String(quote?.text || "").trim().slice(0, MAX_QUOTE_LENGTH);
+    if (text && !quotes.has(text)) quotes.set(text, { text, block: place(quote.block), start: place(quote.start), at: Date.parse(quote.at) ? new Date(quote.at).toISOString() : new Date().toISOString() });
+  }
+  return [...quotes.values()].slice(0, MAX_QUOTES);
+}
+
 function normalizeSavedEntry(value) {
   const entry = value || {};
   const item = compactItem(entry.item);
@@ -437,6 +457,7 @@ function normalizeSavedEntry(value) {
     savedAt: String(entry.savedAt || new Date().toISOString()).slice(0, 40),
     collection: String(entry.collection || "").trim().replace(/\s+/g, " ").slice(0, 40),
     note: String(entry.note || "").slice(0, 2000),
+    quotes: normalizeQuotes(entry.quotes),
   };
 }
 
@@ -469,25 +490,72 @@ export async function getSaved() {
   });
 }
 
+// Apagar o mais antigo para abrir lugar levaria junto a anotação da pessoa, sem aviso.
+const noRoom = (saved) => (Object.keys(saved).length >= MAX_SAVED ? `Você já tem ${MAX_SAVED} notícias salvas. Remova alguma para salvar esta.` : "");
+
+// Só acrescenta: repetir o pedido nunca tira dos salvos.
+export async function saveItem(item = {}) {
+  const entry = normalizeSavedEntry({ item });
+  if (!entry) return { error: "Não deu para guardar esta notícia." };
+  return serialized(async () => {
+    const saved = await readSaved();
+    const address = canonicalUrl(entry.item.url);
+    const known = saved[entry.item.id] || (address && Object.values(saved).find((other) => canonicalUrl(other.item.url) === address));
+    if (known) return { entry: known, saved: false };
+    if (noRoom(saved)) return { error: noRoom(saved) };
+    saved[entry.item.id] = entry;
+    await writeRaw(STORAGE_KEYS.saved, saved);
+    return { entry, saved: true };
+  });
+}
+
+// Marcar um trecho salva a notícia: sem isso a marca não teria onde ficar.
+export async function addQuote(item = {}, quote = {}) {
+  const text = String(quote?.text || "").trim();
+  if (!text) return { error: "Selecione um trecho do texto para marcar." };
+  if (text.length > MAX_QUOTE_LENGTH) return { error: "Este trecho é comprido demais. Marque até 1.500 caracteres por vez." };
+  const fresh = normalizeSavedEntry({ item });
+  if (!fresh) return { error: "Não deu para guardar esta notícia." };
+  return serialized(async () => {
+    const saved = await readSaved();
+    const known = saved[fresh.item.id];
+    if (!known && noRoom(saved)) return { error: noRoom(saved) };
+    const quotes = known?.quotes || [];
+    if (quotes.length >= MAX_QUOTES) return { error: `Esta notícia já tem ${MAX_QUOTES} trechos marcados. Tire algum para marcar este.` };
+    const entry = saved[fresh.item.id] = normalizeSavedEntry({ ...(known || fresh), quotes: [...quotes, { ...quote, text, at: "" }] });
+    await writeRaw(STORAGE_KEYS.saved, saved);
+    return { entry, saved: !known };
+  });
+}
+
+export async function removeQuote(id, text) {
+  return serialized(async () => {
+    const saved = await readSaved();
+    if (!saved[id]) return { error: "Esta notícia não está mais nos salvos." };
+    saved[id] = normalizeSavedEntry({ ...saved[id], quotes: (saved[id].quotes || []).filter((quote) => quote.text !== text) });
+    await writeRaw(STORAGE_KEYS.saved, saved);
+    return { entry: saved[id] };
+  });
+}
+
 export async function toggleSaved(item = {}) {
   const entry = normalizeSavedEntry({ item });
   if (!entry) return { active: false };
   return serialized(async () => {
     const saved = await readSaved();
     const active = !saved[entry.item.id];
-    // Apagar o mais antigo para abrir lugar levaria junto a anotação da pessoa, sem aviso.
-    if (active && Object.keys(saved).length >= MAX_SAVED) return { error: `Você já tem ${MAX_SAVED} notícias salvas. Remova alguma para salvar esta.` };
+    if (active && noRoom(saved)) return { error: noRoom(saved) };
     if (active) saved[entry.item.id] = entry; else delete saved[entry.item.id];
     await writeRaw(STORAGE_KEYS.saved, saved);
     return { active };
   });
 }
 
-export async function updateSaved(id, { collection, note } = {}) {
+export async function updateSaved(id, { collection, note, quotes } = {}) {
   return serialized(async () => {
     const saved = await readSaved();
     if (!saved[id]) return { error: "Esta notícia não está mais nos salvos." };
-    saved[id] = normalizeSavedEntry({ ...saved[id], ...(collection === undefined ? {} : { collection }), ...(note === undefined ? {} : { note }) });
+    saved[id] = normalizeSavedEntry({ ...saved[id], ...(collection === undefined ? {} : { collection }), ...(note === undefined ? {} : { note }), ...(quotes === undefined ? {} : { quotes }) });
     await writeRaw(STORAGE_KEYS.saved, saved);
     return { entry: saved[id] };
   });
@@ -684,7 +752,7 @@ export async function restoreBackup(backup, feedIds = []) {
       const { id } = entry.item;
       if (!saved[id] && Object.keys(saved).length >= MAX_SAVED) continue;
       // O que a pessoa escreveu neste navegador vale mais que a cópia; a cópia só completa o que falta.
-      saved[id] = saved[id] ? { ...saved[id], collection: saved[id].collection || entry.collection, note: saved[id].note || entry.note } : entry;
+      saved[id] = saved[id] ? { ...saved[id], collection: saved[id].collection || entry.collection, note: saved[id].note || entry.note, quotes: normalizeQuotes([...(saved[id].quotes || []), ...entry.quotes]) } : entry;
       count += 1;
     }
     await writeRaw(STORAGE_KEYS.saved, saved);

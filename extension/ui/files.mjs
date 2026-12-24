@@ -33,6 +33,13 @@ const clean = (text) => String(text || "").replace(/[\[\]\\]/g, "").replace(/\s+
 
 const cleanUrl = (url) => String(url || "").replace(/[()\s]/g, (char) => (char === "(" ? "%28" : char === ")" ? "%29" : "%20"));
 
+const quoted = (text) => `> ${text.replace(/\n/g, "\n> ")}`;
+// O que a pessoa acrescentou a uma notícia salva.
+export const savedNotes = ({ note, quotes = [] }) => [
+  quotes.length && `**Trechos marcados**\n\n${quotes.map(({ text }) => quoted(text)).join("\n\n")}`,
+  note && `**Anotação**\n\n${quoted(note)}`,
+].filter(Boolean).map((part) => `\n\n${part}`).join("");
+
 export function toMarkdown(title, items, extra = () => "") {
   const body = items.map((item) => `## ${item.url ? `[${clean(item.title) || "Sem título"}](${cleanUrl(item.url)})` : clean(item.title) || "Sem título"}\n\n${item.source || ""}${item.publishedAt ? ` · ${new Date(item.publishedAt).toLocaleDateString("pt-BR")}` : ""}\n\n${item.summary || ""}${extra(item)}`).join("\n\n");
   return `# ${title}\n\n${new Date().toLocaleDateString("pt-BR", { dateStyle: "long" })}\n\n${body}\n`;

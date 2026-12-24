@@ -8,7 +8,8 @@ import { fileName, toMarkdown } from "./files.mjs";
 import { app, feedItems, matchesQuery, shown, state } from "./state.mjs";
 import { busy, button, download, el, icon, iconButton, link, safeImage, send, timeTag, toast } from "./dom.mjs";
 import { message } from "./list.mjs";
-import { speak, speakingId, stopSpeaking } from "./voice.mjs";
+import { play, speaks, stopSpeaking } from "./voice.mjs";
+import { digestTrack, newsTracks } from "./tocador.mjs";
 
 export function pageFrame(title, actions, ...content) {
   return [
@@ -25,12 +26,9 @@ let digestDate = "";
 let weekText = null;
 export const showDigest = (date) => { digestDate = date; };
 
-export const digestSpeech = (digest) => (digest.text ? digest.text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[#*_`]/g, "") : digest.items.map((item) => `${shown(item).title}. ${shown(item).summary.slice(0, 220)}`).join("\n"));
-
 function listenDigest(digest) {
   const id = `resumo-${digest.date}`;
-  if (speakingId() === id) stopSpeaking(); else speak(id, digestSpeech(digest), "pt-BR", app.render);
-  app.render();
+  if (speaks(id)) stopSpeaking(); else play(id, digest.text ? [digestTrack(digest)] : newsTracks(digest.items));
 }
 
 function digestItems(digest) {
@@ -71,9 +69,9 @@ export function digestPage() {
   }
   const isToday = digest.date === localDateKey();
   const hasToday = digests.some((entry) => entry.date === localDateKey());
-  const speaking = speakingId() === `resumo-${digest.date}`;
+  const speaking = speaks(`resumo-${digest.date}`);
   return pageFrame("Resumo do dia", [
-    iconButton(speaking ? "parar" : "ouvir", speaking ? "Parar de ouvir" : "Ouvir em voz alta", () => listenDigest(digest)),
+    iconButton(speaking ? "parar" : "ouvir", speaking ? "Parar de ouvir" : "Ouvir em voz alta", () => listenDigest(digest), { id: "ouvir-resumo" }),
     iconButton("baixar", "Baixar em Markdown", () => download(fileName(`resumo-${digest.date}`, "md"), digest.text || toMarkdown(`Resumo de ${day(digest.date)}`, digest.items.map((item) => ({ ...item, ...shown(item) }))), "text/markdown")),
     iconButton("imprimir", "Imprimir ou salvar em PDF", () => window.print()),
   ],

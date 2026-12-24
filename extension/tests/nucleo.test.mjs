@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SOURCE_IDS, askAi, buildChatUrl, clusterStoriesLocally, collectNews, dedupeAndMerge, fetchText, groupStories, isAboutAi, looksPortuguese, makeItemForTest, matchVideosToStories, matchWatchTerms, isMuted, pickHighlights, rankItems } from "../sources.mjs";
-import { STORAGE_KEYS, normalizeSettings, getSaved, toggleSaved, updateSaved, saveSnapshot, getQueue, getDailyTokens, getSettings, updateSettings, buildBackup, restoreBackup, recordHealth, getHealth, getReadings } from "../storage.mjs";
+import { STORAGE_KEYS, normalizeSettings, getSaved, toggleSaved, updateSaved, saveSnapshot, getQueue, getDailyTokens, getSettings, updateSettings, buildBackup, restoreBackup, recordHealth, getHealth, getReadings, addQuote, removeQuote } from "../storage.mjs";
 import { nextDigestAt } from "../background.mjs";
 import { coletar } from "../../fontes.mjs";
 import { ate } from "./apoio/navegador-cdp.mjs";
@@ -16,7 +16,7 @@ let caseNumber = 0;
 // Um "navegador" de mentira por caso: armazenamento, alarmes, avisos e permissões observáveis.
 async function browser({ stored = {}, respond = () => null } = {}) {
   const store = new Map(Object.entries(structuredClone(stored)));
-  const alarms = new Map(), notifications = [], created = [], asked = [], events = {};
+  const alarms = new Map(), notifications = [], created = [], asked = [], menus = [], events = {};
   const event = (name) => ({ addListener: (fn) => { events[name] = fn; } });
   globalThis.chrome = {
     storage: { local: {
@@ -31,6 +31,8 @@ async function browser({ stored = {}, respond = () => null } = {}) {
       onAlarm: event("alarm"),
     },
     notifications: { create: (id, options) => notifications.push({ id, ...options }), clear() {}, onClicked: event("notification") },
+    contextMenus: { removeAll: async () => { menus.length = 0; }, create: (menu) => { menus.push(menu); }, onClicked: event("menu") },
+    i18n: { detectLanguage: async (text) => ({ languages: [{ language: / (de|para|do) /.test(text) ? "pt" : "en", percentage: 90 }] }) },
     runtime: { id: "abc", getURL: (path) => `chrome-extension://abc/${path}`, onMessage: event("message"), onInstalled: event("installed"), onStartup: event("startup") },
   };
   const realFetch = globalThis.fetch;
@@ -42,7 +44,7 @@ async function browser({ stored = {}, respond = () => null } = {}) {
   };
   const background = await import(`../background.mjs?caso=${++caseNumber}`);
   const send = (message) => new Promise((resolve) => { if (!events.message(message, {}, resolve)) resolve({ ignored: true }); });
-  return { store, alarms, notifications, created, asked, events, background, send, close() { globalThis.fetch = realFetch; delete globalThis.chrome; } };
+  return { store, alarms, notifications, menus, created, asked, events, background, send, close() { globalThis.fetch = realFetch; delete globalThis.chrome; } };
 }
 
 const withAi = { endpointUrl: "https://ia.teste/v1", apiKey: "segredo-de-teste", model: "m", autoEnrich: false };
@@ -665,4 +667,104 @@ test("sem banco para as antigas, a coleta segue normal; o prazo de guarda aceita
   assert.equal(normalizeSettings({ archiveDays: 7 }).archiveDays, 90);
   const { archiveNews } = await import("../arquivo.mjs");
   await assert.rejects(archiveNews([told("Qualquer", "a")]));
+});
+
+test("marcar um trecho salva a notícia; repetir não duplica; tirar a marca mantém o salvo", async () => {
+  const nav = await browser();
+  const item = story("Notícia com trecho");
+  const quote = { text: "  um trecho  ", block: 2, start: 5, extra: "<b>" };
+  const first = await nav.send({ type: "ADD_QUOTE", item, quote });
+  assert.deepEqual([first.saved, first.entry.quotes.length], [true, 1]);
+  assert.deepEqual(Object.keys(first.entry.quotes[0]).sort(), ["at", "block", "start", "text"]);
+  const again = await nav.send({ type: "ADD_QUOTE", item, quote });
+  assert.deepEqual([again.saved, again.entry.quotes.length], [false, 1]);
+  await updateSaved(item.id, { note: "nota" });
+  await nav.send({ type: "REMOVE_QUOTE", id: item.id, text: "um trecho" });
+  const entry = (await getSaved())[item.id];
+  assert.deepEqual([entry.note, entry.quotes], ["nota", []]);
+  nav.close();
+});
+
+test("trecho vazio, comprido demais ou além do limite é recusado com explicação, sem cortar calado", async () => {
+  const nav = await browser();
+  const item = story("Notícia cheia de trechos");
+  assert.match((await addQuote(item, { text: " " })).error, /trecho/i);
+  assert.match((await addQuote(item, { text: "a".repeat(1501) })).error, /1\.500/);
+  assert.deepEqual(await getSaved(), {}, "recusa não salva a notícia");
+  for (let n = 0; n < 40; n += 1) await addQuote(item, { text: `trecho ${n}`, block: n, start: 0 });
+  assert.match((await addQuote(item, { text: "mais um" })).error, /40/);
+  assert.equal((await getSaved())[item.id].quotes.length, 40);
+  nav.close();
+});
+
+test("salvo da 1.0, sem trechos, aceita marca; e a cópia da 1.0 não apaga os trechos daqui", async () => {
+  const item = story("Notícia da versão anterior");
+  const old = { item, savedAt: hoursAgo(5), collection: "Trabalho", note: "antiga" };
+  const nav = await browser({ stored: { [STORAGE_KEYS.saved]: { [item.id]: old } } });
+  assert.equal((await addQuote(item, { text: "daqui", block: 0, start: 0 })).error, undefined);
+  await removeQuote(item.id, "não existe");
+  await restoreBackup({ format: "central-ia-copia", version: 1, settings: {}, saved: { [item.id]: old } });
+  let entry = (await getSaved())[item.id];
+  assert.deepEqual([entry.collection, entry.note, entry.quotes.map(({ text }) => text)], ["Trabalho", "antiga", ["daqui"]]);
+  const copy = JSON.parse(JSON.stringify(await buildBackup()));
+  copy.saved[item.id].quotes = [{ text: "da cópia", block: 1, start: 0 }, { text: "daqui", block: 0, start: 0 }];
+  await restoreBackup(copy);
+  entry = (await getSaved())[item.id];
+  assert.deepEqual(entry.quotes.map(({ text }) => text).sort(), ["da cópia", "daqui"]);
+  nav.close();
+});
+
+test("botão direito: guarda título e endereço, sem buscar a página", async () => {
+  const nav = await browser();
+  await nav.events.installed({});
+  assert.deepEqual(nav.menus.map(({ id }) => id).sort(), ["guardar-link", "guardar-pagina"]);
+  nav.asked.length = 0;
+  await nav.events.menu({ menuItemId: "guardar-pagina", pageUrl: "https://site.dev/a?utm_source=x" }, { id: 1, title: "Guia de modelos para empresas", url: "https://site.dev/a?utm_source=x" });
+  await nav.events.menu({ menuItemId: "guardar-link", linkUrl: "https://site.dev/2026/novo-modelo-de-voz.html", pageUrl: "https://site.dev/" }, { id: 1, title: "Capa do site", url: "https://site.dev/" });
+  const saved = Object.values(await getSaved()).map(({ item }) => item).sort((a, b) => a.title.localeCompare(b.title));
+  assert.deepEqual(saved.map(({ title, source, lang, kind }) => [title, source, lang, kind]), [["Guia de modelos para empresas", "site.dev", "pt", "page"], ["Novo modelo de voz", "site.dev", "pt", "page"]]);
+  assert.deepEqual(nav.asked, [], "nenhum pedido à internet");
+  assert.equal(nav.notifications.length, 2);
+  assert.match(nav.notifications[0].id, /\|salva\|/);
+  nav.close();
+});
+
+test("botão direito: repetir não tira dos salvos, e notícia da lista entra inteira", async () => {
+  const item = story("Notícia da lista", { summary: "Com resumo." });
+  const nav = await browser({ stored: { [STORAGE_KEYS.snapshot]: { items: [item], videos: [] } } });
+  const click = (url) => nav.events.menu({ menuItemId: "guardar-pagina", pageUrl: url }, { id: 1, title: "Outro título", url });
+  await click(`${item.url}?utm_medium=rss`);
+  await click(item.url);
+  const entries = Object.values(await getSaved());
+  assert.deepEqual(entries.map((entry) => [entry.item.id, entry.item.summary]), [[item.id, "Com resumo."]]);
+  assert.match(nav.notifications.at(-1).title, /já estava/i);
+  nav.close();
+});
+
+test("botão direito: endereço com senha, comprido demais ou de fora da web é recusado e avisado", async () => {
+  const nav = await browser();
+  for (const linkUrl of ["https://ana:segredo@site.dev/", "javascript:alert(1)", `https://site.dev/${"a".repeat(2100)}`]) await nav.events.menu({ menuItemId: "guardar-link", linkUrl }, {});
+  assert.deepEqual(await getSaved(), {});
+  assert.equal(nav.notifications.length, 3);
+  assert.ok(!JSON.stringify(nav.notifications).includes("segredo"));
+  nav.close();
+});
+
+test("com os avisos desligados, guardar mostra só um sinal no ícone; a recusa ainda avisa", async () => {
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: { notifications: false } } });
+  const badges = [];
+  chrome.action = { setBadgeText: async ({ text }) => { badges.push(text); } };
+  await nav.events.menu({ menuItemId: "guardar-pagina", pageUrl: "https://site.dev/a" }, { title: "Uma página qualquer", url: "https://site.dev/a" });
+  assert.equal(nav.notifications.length, 0);
+  assert.equal(badges[0], "✓");
+  await nav.events.menu({ menuItemId: "guardar-link", linkUrl: "javascript:0" }, {});
+  assert.equal(nav.notifications.length, 1);
+  nav.close();
+});
+
+test("velocidade e voz: só valores conhecidos", () => {
+  assert.equal(normalizeSettings({}).voiceRate, 1);
+  assert.equal(normalizeSettings({ voiceRate: "1.5" }).voiceRate, 1.5);
+  assert.equal(normalizeSettings({ voiceRate: 9 }).voiceRate, 1);
+  assert.equal(normalizeSettings({ voiceName: "x".repeat(500) }).voiceName.length, 200);
 });

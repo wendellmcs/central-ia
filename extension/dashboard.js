@@ -2,16 +2,17 @@
 import { mentionsTerm } from "./sources.mjs";
 import { reasonsFor, signalOf, tasteWords } from "./gosto.mjs";
 import { STORAGE_KEYS } from "./storage.mjs";
-import { app, applyStorageChanges, caseOf, findItem, inBoth, isRead, newOrder, shown, sourceName, state, taste } from "./ui/state.mjs";
+import { app, applyStorageChanges, caseOf, findItem, inBoth, isRead, isSaved, newOrder, shown, sourceName, state, taste } from "./ui/state.mjs";
 import { busy, button, el, iconButton, openMenu, plural, send, timeAgo, toast } from "./ui/dom.mjs";
 import { renderMenu } from "./ui/menu.mjs";
 import { renderList, renderListHeader, scrollToSelected, visibleIds } from "./ui/list.mjs";
-import { renderReader } from "./ui/reader.mjs";
+import { markSelection, renderReader, trackOf } from "./ui/reader.mjs";
 import { frontIds, frontPage } from "./ui/capa.mjs";
 import { askPage, digestPage, showDigest, videosPage } from "./ui/pages.mjs";
 import { goTo, redraw, settingsPage } from "./ui/settings.mjs";
 import { translateFeed } from "./ui/ai.mjs";
-import { stopSpeaking } from "./ui/voice.mjs";
+import { drawPlayer } from "./ui/tocador.mjs";
+import { canSpeak, enqueue, events as voice, setVoice, stopSpeaking, togglePause } from "./ui/voice.mjs";
 import { welcome } from "./ui/welcome.mjs";
 
 const PAGES = { capa: frontPage, resumo: digestPage, videos: videosPage, perguntar: askPage, ajustes: settingsPage };
@@ -62,9 +63,16 @@ app.render = () => {
   renderReader();
 };
 
+// A leitura em voz alta passou de uma notícia para outra: só refaz as telas que têm botão de ouvir.
+voice.changed = (more) => {
+  drawPlayer();
+  if (more && !(isPage() && !["capa", "resumo"].includes(state.view))) app.render();
+};
+voice.failed = (text) => toast(text);
+app.listenLater = (item) => busy(null, async () => { const answer = enqueue(await trackOf(item)); if (answer === "queued") toast("Entrou na fila"); if (answer === "already") toast("Já está na fila"); });
+
 app.go = (view, section) => {
   newOrder();
-  stopSpeaking();
   const changed = state.view !== view;
   state.view = view;
   state.reading = false;
@@ -84,7 +92,6 @@ const quiet = (promise) => promise.then(() => true, (error) => { toast(error.mes
 let frontScroll = 0;
 
 app.select = (id, { open = false } = {}) => {
-  if (state.selectedId !== id) stopSpeaking();
   state.selectedId = id;
   if (state.view === "capa") { if (!state.reading) frontScroll = page.scrollTop; state.reading = true; } else if (open) root.dataset.tela = "leitura";
   if (!isRead(id)) { state.data.readIds = [...state.data.readIds, id]; quiet(send("MARK_READ", { ids: [id] })).then((ok) => { if (!ok) { state.data.readIds = state.data.readIds.filter((entry) => entry !== id); app.render(); } }); }
@@ -96,7 +103,6 @@ app.select = (id, { open = false } = {}) => {
 
 app.back = () => {
   if (state.reading) {
-    stopSpeaking();
     state.reading = false;
     app.render();
     page.scrollTop = frontScroll;
@@ -107,13 +113,24 @@ app.back = () => {
   document.querySelector(".linha.ativa .linha-abrir")?.focus();
 };
 
+// Notícia antiga traz a tradução junto; ao salvar, ela volta para onde os salvos a procuram.
+const keepTranslation = (item) => isSaved(item.id) || !item.translation || quiet(send("SAVE_TRANSLATIONS", { entries: [{ id: item.id, ...item.translation }] }));
 app.toggleSaved = async (item) => {
   const before = state.data.saved[item.id];
-  // Notícia antiga traz a tradução junto; ao salvar, ela volta para onde os salvos a procuram.
-  if (!before && item.translation && !await quiet(send("SAVE_TRANSLATIONS", { entries: [{ id: item.id, ...item.translation }] }))) return;
+  if (!await keepTranslation(item)) return;
   if (!await quiet(send("TOGGLE_SAVED", { item }))) return;
-  if (before) toast("Removida dos salvos", { label: "Desfazer", run: async () => { await quiet(send("TOGGLE_SAVED", { item })); await quiet(send("UPDATE_SAVED", { id: item.id, collection: before.collection, note: before.note })); } });
+  if (before) toast("Removida dos salvos", { label: "Desfazer", run: async () => { await quiet(send("TOGGLE_SAVED", { item })); await quiet(send("UPDATE_SAVED", { id: item.id, collection: before.collection, note: before.note, quotes: before.quotes })); } });
   else toast("Salva");
+};
+
+app.mark = async (item, quote) => {
+  if (!await keepTranslation(item)) return;
+  const { saved } = await send("ADD_QUOTE", { item, quote });
+  getSelection().removeAllRanges();
+  toast(saved ? "Trecho marcado. A notícia foi para os salvos." : "Trecho marcado", { label: "Desfazer", run: async () => { if (saved) await quiet(send("TOGGLE_SAVED", { item })); else await quiet(send("REMOVE_QUOTE", { id: item.id, text: quote.text })); } });
+};
+app.unmark = async (item, quote) => {
+  if (await quiet(send("REMOVE_QUOTE", { id: item.id, text: quote.text }))) toast("Marca retirada", { label: "Desfazer", run: () => quiet(send("ADD_QUOTE", { item, quote })) });
 };
 
 const signal = (item, way) => ({ ...signalOf(inBoth(item)), way });
@@ -164,6 +181,7 @@ app.why = (item) => {
 app.itemMenu = (item, opener) => {
   const way = state.data.taste.signals[item.id]?.way;
   openMenu(opener, [
+    canSpeak() && ["fila", "Ouvir em seguida", "linha-ouvir", () => app.listenLater(item)],
     ["gostei", "Mais disto", "linha-mais", () => app.vote(item, 1), String(way === 1)], ["naoGostei", "Menos disto", "linha-menos", () => app.vote(item, -1), String(way === -1)],
     ["adicionar", "Seguir assunto", "linha-seguir", () => app.follow(item)], ["silenciar", "Silenciar assunto ou fonte", "linha-silenciar", () => app.mute(item)],
     ["duvida", "Por que estou vendo isto?", "linha-por-que", () => app.why(item)]]);
@@ -223,7 +241,7 @@ app.dialog = (title, ...content) => {
 };
 app.closeDialog = () => dialog.close();
 
-const KEYS = [["J", "Próxima notícia"], ["K", "Notícia anterior"], ["S", "Salvar ou remover dos salvos"], ["M", "Marcar como lida ou não lida"], ["O", "Abrir a notícia original"], ["R", "Buscar notícias"], ["/", "Ir para a busca"], ["Esc", "Voltar ou fechar"], ["?", "Mostrar esta lista"]];
+const KEYS = [["J", "Próxima notícia"], ["K", "Notícia anterior"], ["S", "Salvar ou remover dos salvos"], ["M", "Marcar como lida ou não lida"], ["O", "Abrir a notícia original"], ["R", "Buscar notícias"], ["P", "Pausar ou continuar a voz"], ["T", "Marcar o trecho selecionado"], ["/", "Ir para a busca"], ["Esc", "Voltar ou fechar"], ["?", "Mostrar esta lista"]];
 app.showShortcuts = async () => {
   const commands = await chrome.commands.getAll();
   const labels = { _execute_action: "Abrir a Central de qualquer página", "abrir-painel": "Abrir no painel lateral" };
@@ -238,7 +256,8 @@ app.canOpenPanel = () => Boolean(chrome.sidePanel?.open && inTab && normalWindow
 app.openPanel = () => chrome.sidePanel.open({ windowId: normalWindow }).catch(() => toast("Abra uma janela comum do navegador e tente de novo."));
 
 app.applyAppearance = () => {
-  const { theme, readingSize } = state.data.settings;
+  const { theme, readingSize, voiceRate, voiceName } = state.data.settings;
+  setVoice({ rate: voiceRate, name: voiceName });
   document.documentElement.dataset.theme = theme;
   document.documentElement.dataset.size = readingSize;
   try { localStorage.setItem("central-ia.tema", theme); } catch { /* só serve para a tela não piscar */ }
@@ -260,7 +279,7 @@ function move(step) {
 }
 
 const SHORTCUTS = {
-  j: () => move(1), k: () => move(-1), r: () => app.refresh(), "?": () => app.showShortcuts(),
+  j: () => move(1), k: () => move(-1), r: () => app.refresh(), "?": () => app.showShortcuts(), p: togglePause, t: markSelection,
   "/": () => { if (isPage() || state.reading) app.go("hoje"); root.dataset.tela = "lista"; document.getElementById("busca").focus(); },
   s: (item) => item && app.toggleSaved(item), m: (item) => item && app.toggleRead(item.id),
   o: (item) => item?.url && document.querySelector(".leitura-barra a")?.click(),
@@ -290,8 +309,8 @@ function openFromHash() {
   try { target = decodeURIComponent(raw); } catch { return; }
   if (kind === "ajustes") app.go("ajustes");
   if (kind === "resumo") { showDigest(target); app.go("resumo"); }
-  if (kind === "noticia") {
-    app.go("hoje");
+  if (["noticia", "salva"].includes(kind)) {
+    app.go(kind === "salva" ? "salvos" : "hoje");
     if (findItem(target)) app.select(target, { open: true }); else toast("Esta notícia já saiu da lista.");
   }
 }

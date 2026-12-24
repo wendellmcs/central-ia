@@ -61,7 +61,7 @@ export function looksPortuguese(text = "") {
   return portuguese >= 2 && portuguese > count(/(?<!\p{L})(?:the|and|of|with|for|from|to|is)(?!\p{L})/giu);
 }
 
-function safeHttpUrl(value = "") {
+export function safeHttpUrl(value = "") {
   try {
     const url = new URL(String(value).trim());
     if (!['https:', 'http:'].includes(url.protocol)) return '';

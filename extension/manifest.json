@@ -38,7 +38,9 @@
     }
   },
   "permissions": [
+    "activeTab",
     "alarms",
+    "contextMenus",
     "declarativeNetRequestWithHostAccess",
     "notifications",
     "sidePanel",

@@ -7,7 +7,8 @@ import { app, caseOf, collections, feedItems, findItem, isRead, isSaved, kindLab
 import { busy, button, el, iconButton, link, plural, safeImage, send, timeTag, toast } from "./dom.mjs";
 import { message } from "./list.mjs";
 import { videoCard } from "./pages.mjs";
-import { canSpeak, speak, speakingId, stopSpeaking } from "./voice.mjs";
+import { canSpeak, play, speaks, stopSpeaking } from "./voice.mjs";
+import { quoteFrom, rangesFor, watchSelection } from "./marcas.mjs";
 
 // Textos completos abertos nesta sessão: { blocks, translated, original, working }.
 const articles = new Map();
@@ -27,16 +28,12 @@ const task = (key, item, work) => (event) => busy(event.currentTarget, async () 
 });
 const busyMark = (key, item) => (running.has(`${key}|${item.id}`) ? "true" : undefined);
 // Fonte adicionada pela pessoa pode estar em qualquer idioma; só as da Central são sabidamente em inglês.
-const foreignLang = (item) => (item.kind === "custom" ? undefined : "en");
-const foreignText = (item) => (item.kind === "custom" ? "Texto em outro idioma." : "Texto em inglês.");
+const anyLang = (item) => ["custom", "page"].includes(item.kind);
+const foreignLang = (item) => (anyLang(item) ? undefined : "en");
+const foreignText = (item) => (anyLang(item) ? "Texto em outro idioma." : "Texto em inglês.");
 
-function speakText(id, text, lang = "pt-BR") {
-  if (speakingId() === id) { stopSpeaking(); renderReader(true); return; }
-  speak(id, text, lang, () => renderReader(true));
-  renderReader(true);
-}
-
-async function listen(item) {
+// O que se lê desta notícia: o texto completo, se estiver aberto; senão, título e resumo.
+export async function trackOf(item) {
   const seen = shown(item);
   const article = articles.get(item.id);
   const blocks = article && (article.translated && !article.original ? article.translated : article.blocks);
@@ -46,8 +43,19 @@ async function listen(item) {
   // Título que ainda não foi traduzido não entra: a voz em português o leria errado.
   const title = !portuguese ? item.title : item.lang === "pt" || seen.translated ? seen.title : "";
   const text = [title && `${title}.`, body].filter(Boolean).join("\n");
-  speakText(item.id, text, portuguese ? "pt-BR" : foreignLang(item) ? "en-US" : (await chrome.i18n.detectLanguage(text).catch(() => null))?.languages.find(({ language }) => language !== "und")?.language || "en-US");
+  const lang = portuguese ? "pt-BR" : foreignLang(item) ? "en-US" : (await chrome.i18n.detectLanguage(text).catch(() => null))?.languages.find(({ language }) => language !== "und")?.language || "en-US";
+  return { newsId: item.id, title: seen.title, source: item.source, text, lang };
 }
+
+const listen = async (item) => { if (speaks(item.id)) stopSpeaking(); else play(item.id, [await trackOf(item)]); };
+
+const markable = () => document.querySelector("#texto-completo .prosa");
+export function markSelection() {
+  const quote = quoteFrom(getSelection(), markable());
+  if (!quote) { toast("Abra o texto completo e selecione o trecho que quer marcar."); return; }
+  busy(null, () => app.mark(findItem(state.selectedId), quote));
+}
+watchSelection(markable, button("Marcar trecho", markSelection, { iconName: "marcar", kind: "primario", id: "marcar", title: "Marcar trecho (T)" }));
 
 async function copy(text) {
   await navigator.clipboard.writeText(text);
@@ -74,12 +82,13 @@ function moreMenu(...choices) {
 }
 
 function toolbar(item) {
-  const saved = isSaved(item.id), read = isRead(item.id), speaking = speakingId() === item.id;
+  const saved = isSaved(item.id), read = isRead(item.id), speaking = speaks(item.id);
   return el("div.leitura-barra", {},
     iconButton("voltar", state.reading ? "Voltar para a capa (Esc)" : "Voltar para a lista", app.back, { className: "botao-icone voltar", id: "voltar" }),
     button(saved ? "Salva" : "Salvar", () => app.toggleSaved(item), { iconName: "salvar", kind: "texto", "aria-pressed": String(saved), title: saved ? "Remover dos salvos (S)" : "Salvar (S)", id: "salvar" }),
     canSpeak() && button(speaking ? "Parar" : "Ouvir", () => listen(item), { iconName: speaking ? "parar" : "ouvir", kind: "texto", id: "ouvir" }),
     ...moreMenu(
+      canSpeak() && !speaking && ["fila", "Ouvir em seguida", "ouvir-depois", () => app.listenLater(item)],
       [read ? "naoLida" : "lida", read ? "Marcar como não lida" : "Marcar como lida", "marcar-lida", () => app.toggleRead(item.id)],
       item.url && ["copiar", "Copiar o link", "copiar-link", () => busy(null, () => copy(item.url))],
       item.url && ["compartilhar", "Compartilhar", "compartilhar", () => busy(null, () => share(item))],
@@ -129,12 +138,17 @@ function fullText(item) {
   if (!article) return null;
   const blocks = article.translated && !article.original ? article.translated : article.blocks;
   const prose = el("div.prosa", { lang: blocks === article.blocks && item.lang !== "pt" ? foreignLang(item) : undefined });
+  const ranges = rangesFor(blocks, state.data.saved[item.id]?.quotes);
   let list = null;
-  for (const { tag, text } of blocks) {
-    if (tag === "li") { if (!list) prose.append(list = el("ul")); list.append(el("li", {}, text)); continue; }
-    list = null;
-    prose.append(el(tag, {}, text));
-  }
+  blocks.forEach(({ tag, text }, index) => {
+    const pieces = [];
+    let done = 0;
+    for (const [from, to] of ranges[index]) { pieces.push(text.slice(done, from), el("mark", {}, text.slice(from, to))); done = to; }
+    const node = el(tag, { dataset: { bloco: index } }, ...[...pieces, text.slice(done)].filter(Boolean));
+    if (tag !== "li") { list = null; prose.append(node); return; }
+    if (!list) prose.append(list = el("ul"));
+    list.append(node);
+  });
   return el("section.bloco", { id: "texto-completo", tabIndex: -1 }, el("h2", {}, "Texto completo"),
     item.lang !== "pt" && el("p.nota-traducao", { id: "nota-texto", tabIndex: -1, role: "status" }, article.working ? "Traduzindo o texto…"
       : article.translated ? [article.original ? "Texto original." : article.translated.some((block) => block.missing) ? "Traduzido por IA em parte: alguns trechos ficaram no original." : "Traduzido por IA.", el("button", { type: "button", id: "ver-texto-original", onclick: () => { article.original = !article.original; renderReader(true); } }, article.original ? "Ver a tradução" : "Ver o original")]
@@ -149,7 +163,10 @@ function savedPanel(item) {
   const entry = state.data.saved[item.id];
   if (!entry) return null;
   const update = (patch) => send("UPDATE_SAVED", { id: item.id, ...patch }).then((answer) => (answer.error ? toast(answer.error) : toast("Guardado"))).catch((error) => toast(error.message));
-  return el("section.bloco.nao-imprime", {}, el("h2", {}, "Nos seus salvos"),
+  const quotes = entry.quotes || [];
+  return el("section.bloco.nao-imprime", { id: "guardada" }, el("h2", {}, "Nos seus salvos"),
+    quotes.length > 0 && el("div.campo", {}, el("span", { id: "trechos-titulo" }, "Trechos marcados"), el("ul.trechos", { "aria-labelledby": "trechos-titulo" }, ...quotes.map((quote) => el("li", {}, el("blockquote", {}, quote.text),
+      iconButton("fechar", "Tirar esta marca", () => app.unmark(item, quote)))))),
     el("label.campo", {}, el("span", {}, "Coleção"), el("input", { type: "text", id: "colecao", value: entry.collection, maxLength: 40, placeholder: "Ex.: Trabalho", list: "colecoes", onchange: (event) => update({ collection: event.target.value }) }),
       el("datalist", { id: "colecoes" }, ...collections().map((name) => el("option", { value: name })))),
     el("label.campo", {}, el("span", {}, "Anotação"), el("textarea", { id: "anotacao", value: entry.note, maxLength: 2000, placeholder: "Só você vê. Fica neste navegador.", onchange: (event) => update({ note: event.target.value }) })));
@@ -220,7 +237,7 @@ export function renderReader(force = false) {
   }
   const seen = shown(item);
   const saved = state.data.saved[item.id];
-  const signature = JSON.stringify([item.id, seen, Boolean(saved), saved?.collection, saved?.note, isRead(item.id), readingOf(item.id)?.at, item.sources?.length, caseOf(item.id).map((other) => shown(other).title), state.data.taste.signals[item.id]?.way]);
+  const signature = JSON.stringify([item.id, seen, Boolean(saved), saved?.collection, saved?.note, saved?.quotes?.map((quote) => quote.text), speaks(item.id), isRead(item.id), readingOf(item.id)?.at, item.sources?.length, caseOf(item.id).map((other) => shown(other).title), state.data.taste.signals[item.id]?.way]);
   if (!force && signature === drawn) return;
   const sameItem = box().dataset.id === item.id;
   // Quem está escrevendo uma anotação não pode perder o texto porque chegou notícia.
@@ -243,7 +260,7 @@ export function renderReader(force = false) {
     el("h1", { lang: seen.translated || item.lang === "pt" ? undefined : foreignLang(item) }, seen.title),
     translationNote(item),
     safeImage(item.image, "materia-foto"),
-    seen.summary ? el("div.prosa", { lang: seen.translated || item.lang === "pt" ? undefined : foreignLang(item) }, el("p", {}, seen.summary)) : el("p.suave", {}, "Esta fonte não enviou resumo."),
+    seen.summary ? el("div.prosa", { lang: seen.translated || item.lang === "pt" ? undefined : foreignLang(item) }, el("p", {}, seen.summary)) : el("p.suave", {}, item.kind === "page" ? "Você guardou só o título e o endereço desta página." : "Esta fonte não enviou resumo."),
     el("div.acoes", {},
       item.url && !article && button("Ler o texto completo aqui", task("ler", item, () => openFullText(item)), { iconName: "texto", kind: "primario", id: "ler-tudo", "aria-busy": busyMark("ler", item) }),
       item.kind !== "reading" && button(reading?.analysis ? "Refazer a análise" : "Analisar com IA", task("analisar", item, () => doAnalyze(item)), { iconName: "leitura", id: "analisar", "aria-busy": busyMark("analisar", item) })),

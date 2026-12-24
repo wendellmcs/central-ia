@@ -5,8 +5,8 @@ import { localDateKey } from "../storage.mjs";
 import { GROUPS, app, byTaste, caseOf, feedItems, hasTaste, isRead, shown, state } from "./state.mjs";
 import { button, el, icon, iconButton, plural, safeImage, timeAgo, timeTag } from "./dom.mjs";
 import { emptyState } from "./list.mjs";
-import { digestSpeech } from "./pages.mjs";
-import { canSpeak, speak, speakingId, stopSpeaking } from "./voice.mjs";
+import { canSpeak, play, speaks, stopSpeaking } from "./voice.mjs";
+import { digestTrack, newsTracks } from "./tocador.mjs";
 
 const CARDS = 4, BRIEF = 5, PER_GROUP = 4;
 // Foto menor que isto, esticada, fica borrada: melhor só o texto.
@@ -67,13 +67,8 @@ function story(item, kind, heading) {
 
 const LISTEN = "capa";
 function listen({ lead, cards, brief }, digest) {
-  if (speakingId() === LISTEN) stopSpeaking();
-  else {
-    // A voz é em português: o que ainda não foi traduzido fica de fora.
-    const ready = [lead, ...cards, ...brief].filter((item) => item.lang === "pt" || shown(item).translated);
-    speak(LISTEN, digest?.text ? digestSpeech(digest) : digestSpeech({ items: ready }), "pt-BR", app.render);
-  }
-  app.render();
+  if (speaks(LISTEN)) stopSpeaking();
+  else play(LISTEN, [...newsTracks([lead, ...cards, ...brief]), ...(digest ? [digestTrack(digest)] : [])]);
 }
 
 const today = () => { const text = new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "numeric", month: "long" }); return text.charAt(0).toUpperCase() + text.slice(1); };
@@ -84,7 +79,7 @@ export function frontPage() {
   const { lead, cards, brief, groups } = front;
   const digest = digests.find((entry) => entry.date === localDateKey() && entry.text);
   order = lead ? [lead, ...cards, ...brief, ...groups.flatMap(({ picked }) => picked)].map((item) => item.id) : [];
-  const speaking = speakingId() === LISTEN;
+  const speaking = speaks(LISTEN);
   const top = el("header.pagina-topo.capa-topo", {},
     iconButton("menu", "Abrir o menu", app.openMenu, { className: "botao-icone so-estreito" }),
     el("h1", {}, today()),

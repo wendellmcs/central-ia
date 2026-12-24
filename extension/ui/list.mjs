@@ -45,8 +45,9 @@ function refilter() {
   document.getElementById("lista-corpo").scrollTop = 0;
 }
 
+const quoteCount = (id) => state.data.saved[id]?.quotes?.length || 0;
 function createRow(item, seen) {
-  const saved = isSaved(item.id);
+  const saved = isSaved(item.id), quotes = quoteCount(item.id);
   const photo = safeImage(item.image, "linha-foto");
   return el(`li.linha${isRead(item.id) ? ".lida" : ""}`, { dataset: { id: item.id } },
     el("div.linha-meta", {},
@@ -55,6 +56,7 @@ function createRow(item, seen) {
       item.publishedAt && timeTag(item.publishedAt),
       item.sourceCount > 1 && el("span", {}, `+${plural(item.sourceCount - 1, "fonte", "fontes")}`),
       caseOf(item.id).length > 1 && el("span", {}, `${caseOf(item.id).length} no mesmo assunto`),
+      quotes > 0 && el("span", {}, plural(quotes, "trecho marcado", "trechos marcados")),
       item.score > 0 && el("span", { title: "Votos ou estrelas na origem" }, `▲ ${formatNumber(item.score)}`),
       iconButton("salvar", saved ? "Remover dos salvos" : "Salvar", () => app.toggleSaved(item), { "aria-pressed": String(saved) }),
       item.sourceId && iconButton("mais", "Mais ações", (event) => app.itemMenu(item, event.currentTarget), { "aria-haspopup": "true" })),
@@ -67,7 +69,7 @@ function createRow(item, seen) {
 // Reaproveita a linha que não mudou: a lista se redesenha sem piscar as imagens nem perder a rolagem.
 function rowFor(item) {
   const seen = shown(item);
-  const signature = JSON.stringify([seen, item.source, item.sourceCount, caseOf(item.id).length, item.score, item.image, isSaved(item.id), isRead(item.id), isNew(item), timeAgo(item.publishedAt), item.lang, item.url]);
+  const signature = JSON.stringify([seen, item.source, item.sourceCount, caseOf(item.id).length, item.score, item.image, isSaved(item.id), quoteCount(item.id), isRead(item.id), isNew(item), timeAgo(item.publishedAt), item.lang, item.url]);
   let row = rows.get(item.id);
   if (row?.signature !== signature) { row = { signature, node: createRow(item, seen) }; rows.set(item.id, row); }
   const active = item.id === state.selectedId;

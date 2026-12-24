@@ -1,5 +1,5 @@
-import { SOURCE_IDS, collectNews, askAi, failureText, fetchText, canonicalUrl, rankItems, isMuted, createTranslationPrompt, createReadingPrompt, hasSubstance, createDailyPrompt, parseReadings, pickHighlights, discoverFeedLink, extractYoutubeChannelFeed, youtubeChannelIdFromUrl, matchWatchTerms, isLocalEndpoint } from './sources.mjs';
-import { getSettings, updateSettings, getSnapshot, saveSnapshot, recordUsage, getDailyTokens, getUsage, getTranslations, saveTranslations, translationOf, getReadings, saveReading, getSeenIds, markSeen, diffNewIds, getSaved, toggleSaved, updateSaved, getReadIds, markRead, toggleRead, getWeekLog, recordWeekEntries, getDigests, saveDigest, getQueue, saveQueue, getHealth, recordHealth, getVisit, saveVisit, restoreBackup, localDateKey, clearLocalData, normalizeCustomFeeds, getTaste, recordSignal, forgetTaste } from './storage.mjs';
+import { SOURCE_IDS, collectNews, askAi, failureText, fetchText, canonicalUrl, rankItems, isMuted, createTranslationPrompt, createReadingPrompt, hasSubstance, createDailyPrompt, parseReadings, pickHighlights, discoverFeedLink, extractYoutubeChannelFeed, youtubeChannelIdFromUrl, matchWatchTerms, isLocalEndpoint, safeHttpUrl, storyId } from './sources.mjs';
+import { getSettings, updateSettings, getSnapshot, saveSnapshot, recordUsage, getDailyTokens, getUsage, getTranslations, saveTranslations, translationOf, getReadings, saveReading, getSeenIds, markSeen, diffNewIds, getSaved, toggleSaved, updateSaved, saveItem, addQuote, removeQuote, getReadIds, markRead, toggleRead, getWeekLog, recordWeekEntries, getDigests, saveDigest, getQueue, saveQueue, getHealth, recordHealth, getVisit, saveVisit, restoreBackup, localDateKey, clearLocalData, normalizeCustomFeeds, getTaste, recordSignal, forgetTaste } from './storage.mjs';
 import { archiveNews, clearArchive, pruneArchive } from './arquivo.mjs';
 
 const extensionApi = globalThis.chrome || globalThis.browser;
@@ -313,7 +313,9 @@ const handlers = {
   TASTE: async ({ id, signal }) => ({ taste: await recordSignal(id, signal) }),
   FORGET_TASTE: async () => ({ taste: await forgetTaste() }),
   TOGGLE_SAVED: ({ item }) => toggleSaved(item),
-  UPDATE_SAVED: ({ id, collection, note }) => updateSaved(id, { collection, note }),
+  UPDATE_SAVED: ({ id, collection, note, quotes }) => updateSaved(id, { collection, note, quotes }),
+  ADD_QUOTE: ({ item, quote }) => addQuote(item, quote),
+  REMOVE_QUOTE: ({ id, text }) => removeQuote(id, text),
   TOGGLE_READ: ({ id }) => toggleRead(id),
   MARK_READ: async ({ ids, id }) => ({ readIds: await markRead(Array.isArray(ids) ? ids : [id].filter(Boolean)) }),
   SAVE_TRANSLATIONS: async ({ entries }) => ({ saved: await saveTranslations(entries) }),
@@ -367,7 +369,47 @@ async function identifyToYoutube() {
   });
 }
 
+const WEB = ['http://*/*', 'https://*/*'];
+async function createMenus() {
+  const menus = extensionApi?.contextMenus;
+  if (!menus) return;
+  await menus.removeAll();
+  menus.create({ id: 'guardar-pagina', title: 'Guardar na Central IA', contexts: ['page', 'selection'], documentUrlPatterns: WEB });
+  menus.create({ id: 'guardar-link', title: 'Guardar este link na Central IA', contexts: ['link'], targetUrlPatterns: WEB });
+}
+
+// O navegador não conta o texto do link: o nome sai do próprio endereço.
+function titleFromUrl({ pathname, hostname }) {
+  let name = pathname.split('/').filter(Boolean).at(-1) || '';
+  try { name = decodeURIComponent(name); } catch { /* endereço com % solto: fica como está */ }
+  name = name.replace(/\.\w{2,5}$/, '').replace(/[-_+]+/g, ' ').trim();
+  return (name.match(/\p{L}{3,}/gu) || []).length > 1 ? name.charAt(0).toLocaleUpperCase('pt-BR') + name.slice(1) : `Página de ${hostname.replace(/^www\./, '')}`;
+}
+
+// Guarda só título e endereço: a página não é lida, nem aqui nem agora.
+async function keepPage(address, title) {
+  const url = safeHttpUrl(address);
+  if (!url || url.username || url.password || url.href.length > 2000) return { error: 'Este endereço não pode ser guardado. Só valem páginas da web, sem senha no endereço.' };
+  const wanted = canonicalUrl(url.href);
+  const { items } = await getSnapshot();
+  const listed = items.find((item) => [item, ...(item.sources || [])].some((source) => canonicalUrl(source.url) === wanted));
+  const name = String(title || '').replace(/\s+/g, ' ').trim() || titleFromUrl(url);
+  const guess = await extensionApi.i18n?.detectLanguage?.(name).catch(() => null);
+  return saveItem(listed || { id: storyId(name, url.href), title: name, url: url.href, source: url.hostname.replace(/^www\./, ''), kind: 'page', lang: guess?.languages?.[0]?.language === 'pt' ? 'pt' : '' });
+}
+
+extensionApi?.contextMenus?.onClicked?.addListener(async (info, tab) => {
+  const isLink = info.menuItemId === 'guardar-link';
+  const answer = await keepPage(isLink ? info.linkUrl : tab?.url || info.pageUrl, isLink ? '' : tab?.title).catch(() => ({ error: 'O navegador não deixou gravar. Tente de novo.' }));
+  if (answer.error) { notify('ai-news|erro|guardar', 'Não foi guardada', answer.error); return; }
+  const { item } = answer.entry;
+  if ((await getSettings(SOURCE_IDS)).notifications) { notify(`ai-news|salva|${item.id}`, answer.saved ? 'Guardada na Central IA' : 'Já estava guardada', item.title); return; }
+  await extensionApi.action?.setBadgeText?.({ text: '✓' });
+  setTimeout(() => updateBadge().catch(() => {}), 2000).unref?.();
+});
+
 extensionApi?.runtime?.onInstalled?.addListener(async () => {
+  await createMenus();
   await scheduleAlarms();
   await identifyToYoutube();
   if (!(await getSnapshot()).generatedAt) await refreshFeed({ reason: 'installed' });
@@ -394,7 +436,7 @@ extensionApi?.commands?.onCommand?.addListener((command, tab) => {
 extensionApi?.notifications?.onClicked?.addListener((id) => {
   const [, kind, target] = String(id).split('|');
   extensionApi.notifications.clear?.(id);
-  openCentral(kind && target ? `#${kind}=${encodeURIComponent(target)}` : '');
+  openCentral(kind && target && kind !== 'erro' ? `#${kind}=${encodeURIComponent(target)}` : '');
 });
 
 extensionApi?.runtime?.onMessage?.addListener((message, _sender, sendResponse) => {

@@ -48,7 +48,7 @@ export { TOPICS, topicOf };
 
 export const SORTS = { relevancia: "Relevância", voce: "Para você", recentes: "Mais recentes", comentadas: "Mais comentadas" };
 
-const KINDS = { official: "Oficial", press: "Imprensa", community: "Comunidade", research: "Pesquisa", "open-source": "Código aberto", custom: "Minha fonte", reading: "Análise guardada" };
+const KINDS = { official: "Oficial", press: "Imprensa", community: "Comunidade", research: "Pesquisa", "open-source": "Código aberto", custom: "Minha fonte", page: "Página guardada", reading: "Análise guardada" };
 export const kindLabel = (item) => KINDS[item.kind] || "Notícia";
 
 const fold = (text) => String(text || "").toLocaleLowerCase("pt-BR").normalize("NFD").replace(/\p{M}/gu, "");
@@ -68,7 +68,7 @@ export function matchesQuery(item, query) {
   if (!words.length) return true;
   const seen = shown(item);
   const saved = state.data.saved[item.id];
-  const text = fold([item.title, item.summary, seen.title, seen.summary, item.source, saved?.note, saved?.collection].join(" "));
+  const text = fold([item.title, item.summary, seen.title, seen.summary, item.source, saved?.note, saved?.collection, ...(saved?.quotes || []).map((quote) => quote.text)].join(" "));
   return words.every((word) => text.includes(word));
 }
 

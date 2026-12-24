@@ -34,7 +34,7 @@ button { cursor: pointer; }
 a { color: var(--acento); text-underline-offset: 3px; }
 img { display: block; max-width: 100%; }
 :focus-visible { outline: 2px solid var(--acento); outline-offset: 2px; }
-#conteudo:focus, #leitura:focus, #pagina:focus, #lista-corpo:focus { outline: none; }
+#conteudo:focus, #texto-completo:focus, #leitura:focus, #pagina:focus, #lista-corpo:focus { outline: none; }
 .icone { width: 1.25rem; height: 1.25rem; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .pular { position: absolute; left: 12px; top: -60px; z-index: 30; background: var(--acento); color: var(--sobre-acento); padding: 8px 16px; border-radius: var(--raio); }
 .pular:focus { top: 12px; }
@@ -42,8 +42,10 @@ img { display: block; max-width: 100%; }
 .suave { color: var(--suave); }
 
 /* Estrutura */
-#app { display: grid; grid-template-columns: 232px minmax(0, 1fr); height: 100%; }
-#conteudo { display: grid; grid-template-columns: 400px minmax(0, 1fr); min-width: 0; height: 100vh; height: 100dvh; }
+:root { --rodape: 0px; }
+[data-tocando] { --rodape: 65px; }
+#app { display: grid; grid-template-columns: 232px minmax(0, 1fr); height: calc(100% - var(--rodape)); }
+#conteudo { display: grid; grid-template-columns: 400px minmax(0, 1fr); min-width: 0; height: calc(100vh - var(--rodape)); height: calc(100dvh - var(--rodape)); }
 #app:is([data-tela="pagina"], [data-tela="materia"]) #conteudo { grid-template-columns: minmax(0, 1fr); }
 #lista { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--linha); }
 /* position: o que é absoluto lá dentro rola com a área, e não estica a janela. */
@@ -198,6 +200,23 @@ input[type="checkbox"], input[type="radio"] { width: 18px; height: 18px; margin:
 .ver-todas { display: inline-flex; align-items: center; gap: 2px; min-height: 28px; border: 0; background: none; padding: 0; color: var(--acento); font-weight: 600; font-variant-numeric: tabular-nums; }
 .ver-todas .icone { width: 1rem; height: 1rem; }
 
+/* Tocador */
+#tocador { position: fixed; inset: auto 0 0; z-index: 10; height: var(--rodape); display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px; padding: 0 16px; border-top: 1px solid var(--linha); background: var(--painel); }
+.tocador-andamento { position: absolute; inset: -1px 0 auto; height: 3px; background: var(--acento); transform-origin: left; transition: transform 200ms linear; }
+.tocador-botoes { display: flex; align-items: center; }
+#tocador-pausa { width: 44px; height: 44px; border-radius: 50%; background: var(--acento); color: var(--sobre-acento); margin: 0 4px; }
+.tocador-titulo { display: grid; min-width: 0; }
+.tocador-titulo > :is(button, span) { justify-self: start; max-width: 100%; padding: 0; min-height: 24px; border: 0; background: none; font: 600 1rem/1.5 var(--serifa); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tocador-titulo small { color: var(--suave); font-size: 0.8125rem; line-height: 1.3; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tocador select { width: auto; }
+
+/* Marca-texto */
+#marcar { position: fixed; z-index: 9; }
+mark { background: var(--acento-fundo); color: inherit; box-shadow: inset 0 -2px var(--acento); border-radius: 2px; }
+.trechos { display: grid; gap: 8px; }
+.trechos li { display: flex; align-items: flex-start; gap: 8px; }
+.trechos blockquote { flex: 1; min-width: 0; margin: 0; padding: 4px 0 4px 12px; border-left: 3px solid var(--acento); font: 400 1rem/1.5 var(--serifa); white-space: pre-line; overflow-wrap: anywhere; }
+
 /* Leitura */
 .leitura-barra .botao.texto { color: var(--texto); font-weight: 400; padding-inline: 10px; flex-shrink: 0; }
 #gosto .botao[aria-pressed="true"], .mais-menu .botao[aria-pressed="true"] { border-color: var(--acento); color: var(--acento); }
@@ -286,7 +305,7 @@ dialog h2 { font: 700 1.625rem/1.25 var(--serifa); }
 .dialogo-corpo > * { min-width: 0; }
 .dialogo-topo { display: flex; gap: 8px; align-items: flex-start; }
 .dialogo-topo h2 { flex: 1; }
-#aviso { position: fixed; inset: auto auto 24px 50%; margin: 0; border: 0; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; width: max-content; max-width: min(560px, calc(100vw - 24px)); padding: 10px 18px; border-radius: var(--raio); background: var(--texto); color: var(--fundo); }
+#aviso { position: fixed; inset: auto auto calc(24px + var(--rodape)) 50%; margin: 0; border: 0; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; width: max-content; max-width: min(560px, calc(100vw - 24px)); padding: 10px 18px; border-radius: var(--raio); background: var(--texto); color: var(--fundo); }
 #aviso .botao { color: inherit; text-decoration: underline; padding: 4px; }
 #aviso .botao:hover { background: none; }
 
@@ -312,6 +331,9 @@ dialog h2 { font: 700 1.625rem/1.25 var(--serifa); }
   .capa-situacao { display: none; }
   .manchete .abrir, .manchete:not(:has(.foto)) .abrir { font-size: 1.875rem; line-height: 1.15; }
   .capa-cartoes { grid-template-columns: minmax(0, 1fr); }
+  [data-tocando] { --rodape: 101px; }
+  #tocador { grid-template-columns: minmax(0, 1fr) auto auto; padding: 8px 12px; }
+  .tocador-titulo { grid-column: 1 / -1; grid-row: 1; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; }
   #conteudo { grid-template-columns: minmax(0, 1fr); }
   #lista { border-right: 0; }
   #app[data-tela="lista"] #leitura, #app[data-tela="leitura"] #lista { display: none; }
@@ -335,7 +357,7 @@ dialog h2 { font: 700 1.625rem/1.25 var(--serifa); }
   :root, :root[data-theme] { color-scheme: light; }
   body { overflow: visible; background: #fff; color: #000; }
   html, body, #app, #conteudo { height: auto; display: block; }
-  #menu, #lista, #aviso, #cortina, .leitura-barra, .acoes, .nao-imprime, .pagina-topo button, .nota-traducao button { display: none !important; }
+  #menu, #lista, #aviso, #cortina, #tocador, #marcar, .leitura-barra, .acoes, .nao-imprime, .pagina-topo button, .nota-traducao button { display: none !important; }
   #leitura, #pagina { overflow: visible; }
   #app #leitura:not([hidden]) { display: block !important; }
 }

@@ -14,12 +14,14 @@ Exige versão 123 ou mais nova do navegador. Para atualizar, troque os arquivos 
 ## O que ela faz
 
 - **Capa:** a manchete, os destaques e um bloco por assunto, com “Ouvir o dia”. Prefere a lista direto? Em Ajustes, escolha onde a Central começa.
-- **Ler:** menu, lista e leitura lado a lado, texto completo quando o site permite, voz alta, vídeos do YouTube, temas claro e escuro.
+- **Ler:** menu, lista e leitura lado a lado, texto completo quando o site permite, vídeos do YouTube, temas claro e escuro.
+- **Ouvir:** “Ouvir o dia” lê a manchete, os destaques e o resumo, uma notícia depois da outra. O tocador fica no rodapé enquanto você navega, com pausa, avançar, voltar e velocidade. “Ouvir em seguida” põe outras notícias na fila. A voz é escolhida em Ajustes.
 - **Achar:** busca, assuntos, ordem por relevância, data ou comentários, e filtro por origem. A mesma notícia em vários sites aparece uma vez, com todos os links.
 - **Assuntos:** notícias diferentes sobre o mesmo caso ficam ligadas, com “N no mesmo assunto” na lista e a linha do tempo na leitura. A ligação é automática, pelos títulos, e pode errar; nada é escondido da lista.
 - **Do seu jeito:** “Mais disto”, “Menos disto” e “Seguir assunto” ajustam a capa e a ordem “Para você”. Um quarto vem de fora do seu gosto, “Por que estou vendo isto?” explica cada notícia, e em Ajustes dá para ver e apagar o que foi aprendido. Tudo fica no seu navegador.
 - **Notícias antigas:** a busca e a pergunta à IA também procuram no que já saiu da lista, por 30, 90 ou 180 dias (em Ajustes, “Seus dados”).
-- **Guardar:** salvos com coleções e anotações, que continuam lá depois que a notícia sai da lista.
+- **Guardar:** salvos com coleções, anotações e trechos marcados, que continuam lá depois que a notícia sai da lista e vão junto na exportação em Markdown. Para marcar, abra o texto completo e selecione o trecho.
+- **Guardar de qualquer site:** clique com o botão direito em uma página ou em um link e escolha “Guardar na Central IA”. Vão só o título e o endereço; a página não é lida.
 - **Resumo do dia:** pronto no horário escolhido. Com o navegador fechado, é montado na próxima abertura.
 - **Escolher:** ligar e desligar fontes, adicionar sites próprios, importar e exportar OPML, silenciar palavras e acompanhar termos.
 - **Abrir como preferir:** janela própria, aba ou painel lateral.
@@ -33,6 +35,8 @@ Exige versão 123 ou mais nova do navegador. Para atualizar, troque os arquivos 
 | `M` | Marcar como lida ou não lida |
 | `O` | Abrir no site |
 | `R` | Buscar notícias novas |
+| `P` | Pausar ou continuar a voz |
+| `T` | Marcar o trecho selecionado |
 | `/` | Buscar na lista |
 | `?` | Ver todos os atalhos |
 | `Alt+Shift+N` | Abrir a Central IA de qualquer página |
@@ -56,10 +60,10 @@ Com chave, o uso automático (tradução e resumo) respeita um limite diário de
 
 - Não há conta, analytics, telemetria nem servidor do projeto.
 - Notícias, salvos, ajustes e chave ficam no armazenamento local do navegador.
-- A cópia de segurança **não** inclui a chave nem o endereço da IA. Ela inclui salvos, anotações e o seu gosto: guarde o arquivo com cuidado.
+- A cópia de segurança **não** inclui a chave nem o endereço da IA. Ela inclui salvos, anotações, trechos marcados e o seu gosto: guarde o arquivo com cuidado.
 - A chave é enviada só ao endereço configurado. Ela não é criptografada no navegador: use uma chave com limite de gasto.
 - Os sites das fontes recebem os pedidos de notícias e de imagens, como em uma visita comum.
-- A voz alta usa uma voz instalada no computador. Se não houver uma no idioma, o navegador pode usar uma voz da internet, que recebe o texto lido.
+- A voz alta usa uma voz instalada no computador. Se não houver uma no idioma, ou se você escolher uma marcada “pela internet”, essa voz recebe o texto lido.
 - O vídeo só carrega depois do clique, por `youtube-nocookie.com`.
 
 ### Permissões
@@ -68,6 +72,7 @@ Com chave, o uso automático (tradução e resumo) respeita um limite diário de
 |---|---|
 | Sites das fontes | Buscar as notícias |
 | Outros sites (opcional) | Pedida na hora, só para o site que você adicionar, a notícia que abrir ou o serviço de IA que configurar |
+| `contextMenus`, `activeTab` | “Guardar na Central IA” no botão direito: o título e o endereço da página em que você clicou, e só nessa hora |
 | `alarms` | Atualização automática e horário do resumo |
 | `notifications` | Avisos |
 | `sidePanel` | Painel lateral |

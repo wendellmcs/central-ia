@@ -45,7 +45,7 @@ export function buildTaste({ signals = {}, since = "", saved = {}, follows = [],
   if (learn) for (const [id, entry] of Object.entries(saved)) if (!votes.has(id) && entry.savedAt > since) count(signalOf(entry.item), KEPT, entry.savedAt);
   // Nome próprio diz algo já no primeiro sinal; palavra comum, só quando se repete.
   for (const [key, { label, times }] of words) if (times < 2 && !/\p{Lu}|\d/u.test(label)) words.delete(key);
-  return { sources, topics, words, votes, follows, known: new Map(), empty: !sources.size && !follows.length };
+  return { sources, topics, words, votes, follows, known: new Map(), empty: ![sources, topics, words].some((map) => map.size) && !follows.length };
 }
 
 const strength = (entry, scale) => (entry ? Math.tanh(entry.weight / scale) : 0);
