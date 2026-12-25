@@ -610,13 +610,21 @@ test("terminal: OpenAI é o padrão, e endereço, modelo e chave são trocáveis
   } finally { globalThis.fetch = real; }
 });
 
+// Tempo de processador gasto por este teste, o melhor de três: com o relógio, outro programa ocupando o computador reprovava código rápido.
+function cpuMs(work) {
+  return Math.min(...[0, 1, 2].map((round) => {
+    const start = process.cpuUsage();
+    work(round);
+    const { user, system } = process.cpuUsage(start);
+    return (user + system) / 1000;
+  }));
+}
+
 test("juntar repetidas é rápido com 600 notícias e não perde nenhuma", () => {
   const words = "agent battery canyon dolphin engine forest glacier harbor island jungle kernel lantern meadow nebula orchard prairie quartz river summit tundra".split(" ");
   const items = Array.from({ length: 600 }, (_, n) => story(`${words[n % 20]} ${words[Math.floor(n / 20) % 20]} ${words[Math.floor(n / 400) % 20]} announced number ${n} today`, { url: `https://exemplo.dev/${n}` }));
   dedupeAndMerge(items);
-  const start = performance.now();
-  assert.equal(dedupeAndMerge(items).length, 600);
-  const spent = performance.now() - start;
+  const spent = cpuMs(() => assert.equal(dedupeAndMerge(items).length, 600));
   assert.ok(spent < 60, `levou ${spent.toFixed(0)} ms`);
 });
 
@@ -636,9 +644,8 @@ test("cruzar 150 notícias com 80 vídeos é rápido e acha o vídeo certo", () 
   const videos = Array.from({ length: 80 }, (_, n) => ({ videoId: `v${n}`, title: `Ocean lecture ${n}`, summary: "talk ".repeat(60), channelName: "Canal", tags: [] }));
   videos.push({ videoId: "certo", title: "Robot learns to walk across a bridge", summary: "", channelName: "Canal", tags: [] });
   matchVideosToStories(items, videos);
-  const start = performance.now();
-  const matched = matchVideosToStories(items, videos);
-  const spent = performance.now() - start;
+  let matched;
+  const spent = cpuMs(() => { matched = matchVideosToStories(items, videos); });
   assert.ok(matched.every((item) => item.videos[0]?.videoId === "certo"));
   assert.ok(spent < 40, `levou ${spent.toFixed(0)} ms`);
 });
@@ -673,14 +680,12 @@ test("na dúvida, separado: versão, empresa, tempo e publicação em série", (
 });
 
 test("agrupar 600 notícias em assuntos leva menos de 50 ms", () => {
-  // Melhor de três, com textos sempre novos: outro programa ocupando o computador não é lentidão nossa.
-  const spent = Math.min(...["x", "y", "z"].map((end) => {
+  // Textos novos a cada rodada: a segunda não pode sair mais rápida por já conhecer as palavras.
+  const lists = ["x", "y", "z"].map((end) => {
   const words = Array.from({ length: 900 }, (_, n) => `palavra${n.toString(36)}${end}`.split("").reverse().join(""));
-  const items = Array.from({ length: 600 }, (_, n) => told(Array.from({ length: 9 }, (_, k) => words[(n * 7 + k * 131) % 900]).join(" "), `f${n % 20}`, { summary: Array.from({ length: 25 }, (_, k) => words[(n * 11 + k * 37) % 900]).join(" ") }));
-  const start = performance.now();
-  groupStories(items);
-  return performance.now() - start;
-  }));
+  return Array.from({ length: 600 }, (_, n) => told(Array.from({ length: 9 }, (_, k) => words[(n * 7 + k * 131) % 900]).join(" "), `f${n % 20}`, { summary: Array.from({ length: 25 }, (_, k) => words[(n * 11 + k * 37) % 900]).join(" ") }));
+  });
+  const spent = cpuMs((round) => groupStories(lists[round]));
   // As máquinas do GitHub são mais lentas e variam: lá o limite dobra. A versão que comparava todas com todas levava 262 ms.
   const limit = process.env.GITHUB_ACTIONS ? 100 : 50;
   assert.ok(spent < limit, `levou ${spent.toFixed(0)} ms, limite de ${limit}`);
