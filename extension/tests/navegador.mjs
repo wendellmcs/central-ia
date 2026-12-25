@@ -607,10 +607,15 @@ async function provar(nome) {
       try {
         await p.tamanho(720, 800);
         await esperar(300);
-        await p.avaliar(`const b = document.querySelector('#menu [data-view="ajustes"]'); window.foraDoBotao = []; window.relogioDoMenu = setInterval(() => { if (innerWidth !== 1440) return; const r = b.getBoundingClientRect(), topo = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); if (!b.contains(topo)) window.foraDoBotao.push(topo?.className || topo?.tagName || "nada"); }, 2)`);
+        await p.avaliar(`const b = document.querySelector('#menu [data-view="ajustes"]'); window.foraDoBotao = []; window.medidasDoMenu = 0; window.relogioDoMenu = setInterval(() => { if (innerWidth !== 1440) return; window.medidasDoMenu += 1; const r = b.getBoundingClientRect(), topo = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); if (!b.contains(topo)) window.foraDoBotao.push(topo?.className || topo?.tagName || "nada"); }, 2)`);
         await p.tamanho(1440, 900);
         await esperar(300);
-        assert.deepEqual(await p.avaliar("clearInterval(window.relogioDoMenu); return window.foraDoBotao"), [], "o que estava no lugar do botão Ajustes");
+        const [fora, medidas, reduzido, transicao] = await p.avaliar(`clearInterval(window.relogioDoMenu); return [window.foraDoBotao, window.medidasDoMenu, matchMedia("(prefers-reduced-motion: reduce)").matches, getComputedStyle(document.querySelector('#menu [data-view="ajustes"]')).transitionProperty]`);
+        assert.deepEqual(fora, [], "o que estava no lugar do botão Ajustes");
+        // Sem medida nenhuma, a lista vazia acima não provaria nada.
+        assert.ok(reduzido && medidas > 10, `menos movimento ligado (${reduzido}) e ${medidas} medidas`);
+        // A causa, sem depender de pegar o instante: nenhum botão anima a própria visibilidade.
+        assert.doesNotMatch(transicao, /visibility|all/);
       } finally {
         await p.cdp("Emulation.setEmulatedMedia", { features: [] });
         await p.tamanho(1440, 900);
@@ -804,7 +809,8 @@ async function provar(nome) {
       await ate(() => p.avaliar("return getComputedStyle(document.querySelector('#leitura')).display === 'none'"), "só a lista");
       await p.clicar("#abrir-menu");
       await esperar(350);
-      await ir("hoje");
+      // Outra tela, e não a que já estava aberta: só assim o clique na gaveta prova alguma coisa.
+      await ir("capa");
     });
     await p.tamanho(1440, 900);
     await caso("mais e menos disto: na linha e na leitura, com desfazer, e mudam a ordem “Para você”", async () => {
@@ -934,12 +940,15 @@ async function provar(nome) {
     });
     await caso("ajustes: o que chega depois não tira o botão de baixo do clique", async () => {
       await ir("capa");
-      // A IA grátis responde depois da medida: sem o atraso, o salto de meio pixel do painel só aparecia em máquina lenta.
-      await p.avaliar(`window.tradutorDeAntes = Object.getOwnPropertyDescriptor(globalThis, "Translator"); Object.defineProperty(globalThis, "Translator", { configurable: true, value: { availability: () => new Promise((pronto) => setTimeout(pronto, 700, "downloadable")) } })`);
+      // A IA grátis só responde quando o teste manda, depois da medida: com tempo marcado, máquina lenta media tarde demais.
+      await p.avaliar(`window.iaLiberada = false; window.filaDaIA = []; window.tradutorDeAntes = Object.getOwnPropertyDescriptor(globalThis, "Translator"); Object.defineProperty(globalThis, "Translator", { configurable: true, value: { availability: () => new Promise((pronto) => { if (window.iaLiberada) pronto("downloadable"); else (window.filaDaIA ||= []).push(pronto); }) } })`);
       try {
         await ir("ajustes");
-        const [vazio, esperando, antes] = await p.avaliar(`const b = document.querySelector("#apagar-tudo"); b.scrollIntoView({ block: "center" }); return [!document.querySelector("#antigas-total").textContent, !document.querySelector("#ligar-gratis"), b.getBoundingClientRect().top]`);
-        assert.deepEqual([vazio, esperando], [false, true]);
+        // A conta das antigas também chega depois: a medida espera por ela.
+        await ate(() => p.avaliar(`return !document.querySelector("#antigas-total").textContent.startsWith("Contando")`), "conta das notícias antigas");
+        const [esperando, antes] = await p.avaliar(`const b = document.querySelector("#apagar-tudo"); b.scrollIntoView({ block: "center" }); return [!document.querySelector("#ligar-gratis"), b.getBoundingClientRect().top]`);
+        assert.equal(esperando, true, "a medida de antes vem com a IA grátis ainda sem responder");
+        await p.avaliar(`window.iaLiberada = true; for (const pronto of window.filaDaIA || []) pronto("downloadable");`);
         await ate(() => p.avaliar(`return Boolean(document.querySelector("#ligar-gratis"))`), "IA grátis oferecida");
         await esperar(200);
         assert.equal(await p.avaliar(`return document.querySelector("#apagar-tudo").getBoundingClientRect().top`), antes, "nem meio pixel");
@@ -947,35 +956,43 @@ async function provar(nome) {
     });
     await caso("restaurar cópia de outra pessoa pergunta antes de trocar modelo, limite e fontes", async () => {
       await ir("ajustes");
-      const copia = { format: "central-ia-copia", settings: { model: "modelo-da-copia", dailyTokenLimit: 4_000_000, mutedTerms: ["termo-da-copia"] } };
       // O teste não consegue escolher arquivo na janela do sistema: entrega o arquivo no lugar dela.
       const escolher = () => p.avaliar(`const clicar = HTMLInputElement.prototype.click; HTMLInputElement.prototype.click = function () { HTMLInputElement.prototype.click = clicar; const caixa = new DataTransfer(); caixa.items.add(new File([${JSON.stringify(JSON.stringify(copia))}], "central-ia-copia.json", { type: "application/json" })); this.files = caixa.files; this.dispatchEvent(new Event("change")); }; [...document.querySelectorAll("#pagina button")].find((b) => b.textContent.trim() === "Restaurar cópia").click()`);
-      const antes = await guardado("settings");
+      const antes = await guardado("settings"), sensiveis = (s) => [s.model, s.dailyTokenLimit, s.enabledFeeds];
+      assert.ok(antes.enabledFeeds.length > 1, "há mais de uma fonte ligada para a cópia desligar");
+      const copia = { format: "central-ia-copia", settings: { model: "modelo-da-copia", dailyTokenLimit: 4_000_000, enabledFeeds: antes.enabledFeeds.slice(0, 1), mutedTerms: ["termo-da-copia"] } };
+      const pergunta = "o modelo da IA (“modelo-da-copia”), o limite diário de gasto (4.000.000 tokens) e as fontes ligadas (1)";
+      const fechada = () => ate(() => p.avaliar(`return !document.querySelector("#dialogo").open`), "pergunta fechada");
       await escolher();
-      await aparece("#dialogo", "o modelo da IA e o limite diário de gasto");
-      assert.deepEqual([(await guardado("settings")).model, (await guardado("settings")).dailyTokenLimit, (await guardado("settings")).mutedTerms], [antes.model, antes.dailyTokenLimit, ["termo-da-copia"]], "antes do sim, só entra o que não gasta a chave");
+      await aparece("#dialogo", pergunta);
+      // O resultado vai dentro da pergunta: o aviso de baixo ficaria atrás dela.
+      await aparece("#copia-feita", "Cópia restaurada");
+      const depois = await guardado("settings");
+      assert.deepEqual([sensiveis(depois), depois.mutedTerms], [sensiveis(antes), ["termo-da-copia"]], "antes do sim, só entra o que não gasta a chave nem mexe nas fontes");
       await p.clicar("#copia-manter");
-      await esperar(300);
-      assert.equal((await guardado("settings")).model, antes.model, "manter os meus não troca nada");
+      await fechada();
+      assert.deepEqual(sensiveis(await guardado("settings")), sensiveis(antes), "manter os meus não troca nada");
       await escolher();
-      await aparece("#dialogo", "o modelo da IA e o limite diário de gasto");
+      await aparece("#dialogo", pergunta);
       await p.clicar("#copia-trocar");
-      await ate(async () => (await guardado("settings")).model === "modelo-da-copia" && (await guardado("settings")).dailyTokenLimit === 4_000_000, "ajustes da cópia depois do sim");
-      await ate(() => p.avaliar(`return !document.querySelector("#dialogo").open`), "pergunta fechada");
+      await ate(async () => JSON.stringify(sensiveis(await guardado("settings"))) === JSON.stringify(sensiveis(copia.settings)), "ajustes da cópia depois do sim");
+      await fechada();
       // Como estava, para os casos seguintes.
-      await p.avaliar(`await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: ${JSON.stringify({ model: antes.model, dailyTokenLimit: antes.dailyTokenLimit, mutedTerms: antes.mutedTerms })} })`).catch(() => {});
+      await p.avaliar(`await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: ${JSON.stringify({ model: antes.model, dailyTokenLimit: antes.dailyTokenLimit, enabledFeeds: antes.enabledFeeds })} })`).catch(() => {});
     });
     await caso("apagar tudo e voltar a funcionar (defeito 2)", async () => {
       await ir("ajustes");
       await p.clicar("#apagar-tudo");
       estado.rodada = 3;
       // Navegador que demora a dizer o que oferece: o painel da IA grátis não pode empurrar o "Começar" depois.
-      const { identifier } = await p.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `Object.defineProperty(globalThis, "Translator", { configurable: true, value: { availability: () => new Promise((pronto) => setTimeout(pronto, 700, "downloadable")) } })` });
+      const { identifier } = await p.cdp("Page.addScriptToEvaluateOnNewDocument", { source: `Object.defineProperty(globalThis, "Translator", { configurable: true, value: { availability: () => new Promise((pronto) => { if (window.iaLiberada) pronto("downloadable"); else (window.filaDaIA ||= []).push(pronto); }) } })` });
       await p.clicar("#confirmar-apagar");
       await aparece("#dialogo", "Bem-vindo");
       await p.cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier });
       const topo = () => p.avaliar(`return Math.round(document.querySelector("#comecar").getBoundingClientRect().top)`);
       const antes = await topo();
+      assert.equal(await p.avaliar(`return Boolean(document.querySelector("#ligar-gratis"))`), false, "a medida de antes vem com a IA grátis ainda sem responder");
+      await p.avaliar(`window.iaLiberada = true; for (const pronto of window.filaDaIA || []) pronto("downloadable");`);
       await ate(() => p.avaliar(`return Boolean(document.querySelector("#ligar-gratis"))`), "IA grátis oferecida");
       assert.equal(await topo(), antes, "o botão Começar não muda de lugar");
       await p.clicar("#comecar");

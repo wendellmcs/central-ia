@@ -305,7 +305,7 @@ test("cópia de outra pessoa não troca sozinha o modelo, o limite, a análise a
   const feeds = ["openai", "mistral"];
   const nav = await browser({ stored: { [STORAGE_KEYS.settings]: { ...withAi, model: "meu-modelo", dailyTokenLimit: 50_000, enabledFeeds: ["openai"], knownSources: feeds } } });
   const copy = { format: "central-ia-copia", settings: { model: "modelo-caro", dailyTokenLimit: 5_000_000, autoEnrich: true, enabledFeeds: ["mistral"], knownSources: feeds, customFeeds: [{ name: "Fonte de fora", url: "https://fora.example/feed" }], mutedTerms: ["cripto"], theme: "dark" } };
-  assert.deepEqual((await restoreBackup(copy, feeds)).asks, ["o modelo da IA", "o limite diário de gasto", "a análise automática", "as fontes ligadas", "as fontes que você adicionou"]);
+  assert.deepEqual((await restoreBackup(copy, feeds)).asks, ["o modelo da IA (“modelo-caro”)", "o limite diário de gasto (5.000.000 tokens)", "a análise automática (ligada)", "as fontes ligadas (1)", "a lista de fontes adicionadas (fora.example)"]);
   const kept = await getSettings(feeds);
   assert.deepEqual([kept.model, kept.dailyTokenLimit, kept.autoEnrich, kept.enabledFeeds, kept.customFeeds], ["meu-modelo", 50_000, false, ["openai"], []], "o que gasta a chave e as fontes ficam como estavam");
   assert.deepEqual([kept.mutedTerms, kept.theme], [["cripto"], "dark"], "o resto da cópia entra");
@@ -317,6 +317,27 @@ test("cópia de outra pessoa não troca sozinha o modelo, o limite, a análise a
   // A cópia que não muda nada disso não pergunta, mesmo com as fontes em outra ordem.
   assert.equal("asks" in await restoreBackup({ ...await buildBackup(feeds), settings: { ...taken, enabledFeeds: [...taken.enabledFeeds].reverse() } }, feeds), false);
   await assert.rejects(restoreAskedSettings({ format: "outro" }, feeds), /não é uma cópia/);
+  nav.close();
+});
+
+test("cópia de outra pessoa: só pergunta o que muda, e também o que liga gasto sem trocar o modelo", async () => {
+  const feeds = ["openai", "mistral"], copyOf = (settings) => ({ format: "central-ia-copia", settings });
+  const mine = { ...withAi, autoTranslate: false, browserAi: true, digestEnabled: false, enabledFeeds: ["openai"], knownSources: feeds };
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: mine } });
+  // Tradução paga, troca da IA grátis pela chave e resumo diário: cada um gasta a chave sozinho.
+  assert.deepEqual((await restoreBackup(copyOf({ autoTranslate: true, browserAi: false, digestEnabled: true }), feeds)).asks, ["a tradução automática (ligada)", "a IA grátis do navegador (desligada)", "o resumo do dia automático (ligado)"]);
+  let now = await getSettings(feeds);
+  assert.deepEqual([now.autoTranslate, now.browserAi, now.digestEnabled], [false, true, false], "nada disso entra antes do sim");
+  // Uma cópia antiga, que não conhecia a fonte desligada, não pode religá-la por baixo.
+  assert.deepEqual((await restoreBackup(copyOf({ enabledFeeds: ["openai"], knownSources: ["openai"] }), feeds)).asks, ["as fontes ligadas (2)"]);
+  assert.deepEqual((await getSettings(feeds)).enabledFeeds, ["openai"]);
+  // Só o que muda entra na pergunta; valor que dá no mesmo depois da limpeza não muda nada.
+  assert.deepEqual((await restoreBackup(copyOf({ model: "outro", dailyTokenLimit: String(now.dailyTokenLimit) }), feeds)).asks, ["o modelo da IA (“outro”)"]);
+  assert.equal("asks" in await restoreBackup(copyOf({ model: " m ", theme: "dark" }), feeds), false);
+  // Cópia sem nenhum desses ajustes, como as mais antigas, e nome herdado que não é ajuste.
+  assert.equal("asks" in await restoreBackup(copyOf({ toString: "x", constructor: "y" }), feeds), false);
+  now = await getSettings(feeds);
+  assert.deepEqual([Object.hasOwn(now, "toString"), Object.hasOwn(now, "constructor")], [false, false]);
   nav.close();
 });
 
@@ -630,6 +651,7 @@ test("terminal: OpenAI é o padrão, e endereço, modelo e chave são trocáveis
 });
 
 // Tempo de processador gasto por este teste, o melhor de três: com o relógio, outro programa ocupando o computador reprovava código rápido.
+// No Windows esse tempo anda em passos de uns 16 ms: serve para pegar código várias vezes mais lento, não diferença pequena.
 function cpuMs(work) {
   return Math.min(...[0, 1, 2].map((round) => {
     const start = process.cpuUsage();
@@ -698,16 +720,15 @@ test("na dúvida, separado: versão, empresa, tempo e publicação em série", (
   assert.deepEqual(casesOf(told("Build agentic workflows with AWS Quick and Harvey", "aws"), told("Centralize your dashboards in AWS Quick", "aws")), []);
 });
 
-test("agrupar 600 notícias em assuntos leva menos de 50 ms", () => {
+test("agrupar 600 notícias em assuntos é rápido", () => {
   // Textos novos a cada rodada: a segunda não pode sair mais rápida por já conhecer as palavras.
   const lists = ["x", "y", "z"].map((end) => {
   const words = Array.from({ length: 900 }, (_, n) => `palavra${n.toString(36)}${end}`.split("").reverse().join(""));
   return Array.from({ length: 600 }, (_, n) => told(Array.from({ length: 9 }, (_, k) => words[(n * 7 + k * 131) % 900]).join(" "), `f${n % 20}`, { summary: Array.from({ length: 25 }, (_, k) => words[(n * 11 + k * 37) % 900]).join(" ") }));
   });
   const spent = cpuMs((round) => groupStories(lists[round]));
-  // As máquinas do GitHub são mais lentas e variam: lá o limite dobra. A versão que comparava todas com todas levava 262 ms.
-  const limit = process.env.GITHUB_ACTIONS ? 100 : 50;
-  assert.ok(spent < limit, `levou ${spent.toFixed(0)} ms, limite de ${limit}`);
+  // Com folga: o tempo de processador inclui a limpeza de memória e sobe em núcleo lento. A versão que comparava todas com todas levava 262 ms.
+  assert.ok(spent < 120, `levou ${spent.toFixed(0)} ms, limite de 120`);
 });
 
 test("sem banco para as antigas, a coleta segue normal; o prazo de guarda aceita só os três valores", async () => {

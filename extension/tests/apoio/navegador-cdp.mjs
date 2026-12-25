@@ -179,7 +179,8 @@ export async function abrirNavegador({ nome, extensao, porta }) {
           if (!r.width || !r.height) return { motivo: "sem tamanho (" + medida + ")" };
           const topo = document.elementFromPoint(x, y);
           if (!topo) return { motivo: "fora da janela (" + medida + ")" };
-          const noAlvo = (no) => alvo.contains(no) || no.contains(alvo);
+          // Só o alvo, o que há dentro dele ou o rótulo que o liga: a caixa em volta quer dizer que o alvo está invisível ou não recebe clique.
+          const noAlvo = (no) => alvo.contains(no) || no === alvo.closest("label");
           if (noAlvo(topo)) {
             window.toqueDoTeste = null;
             // A Central pode ter trocado o alvo por outro igual: procura de novo. Só vale ele ou o que estava no ponto medido: o espaço vazio em volta quer dizer que a tela se moveu.
@@ -187,7 +188,7 @@ export async function abrirNavegador({ nome, extensao, porta }) {
             // Onde o botão foi solto e onde o clique nasceu: é o que explica um clique que chegou e não fez efeito.
             for (const [evento, campo] of [["pointerup", "soltou"], ["click", "clicou"]]) addEventListener(evento, ({ target }) => { if (window.toqueDoTeste) window.toqueDoTeste[campo] = target.outerHTML.slice(0, 100); }, { capture: true, once: true });
           }
-          return noAlvo(topo) ? { x, y } : { motivo: "coberto por " + topo.outerHTML.slice(0, 120) + " (" + medida + ")" };`);
+          return noAlvo(topo) ? { x, y } : { motivo: (topo.contains(alvo) ? "invisível ou sem clique; no lugar dele, " : "coberto por ") + topo.outerHTML.slice(0, 120) + " (" + medida + ")" };`);
         motivo = lido.motivo;
         return motivo ? null : lido;
       }, `clicar em ${seletor}`).catch((erro) => { throw new Error(`${erro.message}: ${motivo}`); });

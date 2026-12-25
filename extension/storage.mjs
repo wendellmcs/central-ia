@@ -758,14 +758,26 @@ export async function buildBackup(feedIds = []) {
   };
 }
 
+const onOff = (on, word = "ligada") => (on ? word : word.replace("lig", "deslig"));
+const hostsOf = (feeds) => { const hosts = feeds.map((feed) => { try { return new URL(feed.url).hostname; } catch { return "endereço inválido"; } }); return hosts.length ? `${hosts.slice(0, 3).join(", ")}${hosts.length > 3 ? ` e mais ${hosts.length - 3}` : ""}` : "nenhuma"; };
 // O que gasta a chave ou decide de onde vêm as notícias: a cópia pode ter sido feita por outra pessoa, e só troca isto depois do sim.
-const ASKED_SETTINGS = [["model", "o modelo da IA"], ["dailyTokenLimit", "o limite diário de gasto"], ["autoEnrich", "a análise automática"], ["enabledFeeds", "as fontes ligadas"], ["customFeeds", "as fontes que você adicionou"]];
+// Cada um diz, na pergunta, o valor que viria da cópia: a pessoa decide vendo o que troca.
+const ASKED_SETTINGS = [
+  ["model", (value) => `o modelo da IA (“${value.slice(0, 60)}”)`],
+  ["dailyTokenLimit", (value) => `o limite diário de gasto (${value.toLocaleString("pt-BR")} tokens)`],
+  ["autoEnrich", (value) => `a análise automática (${onOff(value)})`],
+  ["autoTranslate", (value) => `a tradução automática (${onOff(value)})`],
+  ["browserAi", (value) => `a IA grátis do navegador (${onOff(value)})`],
+  ["digestEnabled", (value) => `o resumo do dia automático (${onOff(value, "ligado")})`],
+  ["enabledFeeds", (value) => `as fontes ligadas (${value.length})`],
+  ["customFeeds", (value) => `a lista de fontes adicionadas (${hostsOf(value)})`],
+];
 
 // A lista de fontes conhecidas anda junto com a de fontes ligadas: uma sem a outra religaria o que a pessoa desligou.
 function settingsOf(backup, asked) {
   if (backup?.format !== BACKUP_FORMAT || !backup.settings || typeof backup.settings !== "object") throw new Error("Este arquivo não é uma cópia da Central IA. Escolha o arquivo “central-ia-copia” que você baixou em Ajustes.");
   const isAsked = (key) => key === "knownSources" || ASKED_SETTINGS.some(([name]) => name === key);
-  return Object.fromEntries(Object.entries(backup.settings).filter(([key]) => key in DEFAULT_SETTINGS && key !== "apiKey" && key !== "endpointUrl" && isAsked(key) === asked));
+  return Object.fromEntries(Object.entries(backup.settings).filter(([key]) => Object.hasOwn(DEFAULT_SETTINGS, key) && key !== "apiKey" && key !== "endpointUrl" && isAsked(key) === asked));
 }
 
 // A segunda parte da restauração: só roda depois de a pessoa aceitar a troca.
@@ -779,7 +791,7 @@ export async function restoreBackup(backup, feedIds = []) {
   const known = settingsOf(backup, false);
   const current = await getSettings(feedIds), wanted = normalizeSettings({ ...current, ...settingsOf(backup, true) }, feedIds);
   const text = (value) => JSON.stringify(Array.isArray(value) && value.every((entry) => typeof entry === "string") ? [...value].sort() : value);
-  const asks = ASKED_SETTINGS.filter(([key]) => text(wanted[key]) !== text(current[key])).map(([, label]) => label);
+  const asks = ASKED_SETTINGS.filter(([key]) => text(wanted[key]) !== text(current[key])).map(([key, label]) => label(wanted[key]));
   await updateSettings((now) => ({ ...now, ...known, onboarded: true }), feedIds);
   const incoming = Object.values(backup.saved && typeof backup.saved === "object" ? backup.saved : {}).map(normalizeSavedEntry).filter(Boolean);
   let quotesLeft = 0;
