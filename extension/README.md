@@ -61,7 +61,7 @@ Com chave, o uso automático (tradução e resumo) respeita um limite diário de
 
 - Não há conta, analytics, telemetria nem servidor do projeto.
 - Notícias, salvos, ajustes e chave ficam no armazenamento local do navegador.
-- A cópia de segurança **não** inclui a chave nem o endereço da IA. Ela inclui salvos, anotações, trechos marcados e o seu gosto: guarde o arquivo com cuidado. Ao restaurar, a Central pergunta antes de trocar o que gasta a chave (modelo, limite, análise, tradução e resumo automáticos, IA grátis) e as fontes: aceite só se a cópia é sua.
+- A cópia de segurança **não** inclui a chave nem o endereço da IA. Ela inclui salvos, anotações, trechos marcados e o seu gosto: guarde o arquivo com cuidado. Ao restaurar, a Central pergunta antes de trocar o que gasta a chave (modelo, limite, análise, tradução e resumo automáticos, IA grátis), as fontes e as fotos das notícias salvas: aceite só se a cópia é sua.
 - A chave é enviada só ao endereço configurado. Ela não é criptografada no navegador: use uma chave com limite de gasto.
 - Os sites das fontes recebem os pedidos de notícias e de imagens, como em uma visita comum.
 - A voz alta usa uma voz instalada no computador. Se não houver uma no idioma, ou se você escolher uma marcada “pela internet”, essa voz recebe o texto lido.

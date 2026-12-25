@@ -414,10 +414,10 @@ async function restoreCopy(text) {
   if (asks) confirmCopySettings(backup, asks, done); else toast(done);
 }
 
-// A cópia pode ter vindo de outra pessoa: o que gasta a chave e as fontes só trocam com o sim.
+// A cópia pode ter vindo de outra pessoa: o que gasta a chave, as fontes e as fotos só entram com o sim.
 function confirmCopySettings(backup, asks, done) {
   app.dialog("Trocar também estes ajustes pelos da cópia?", el("p", { id: "copia-feita" }, `${done}. Os outros ajustes também.`),
-    el("p", {}, `A cópia ainda quer trocar ${new Intl.ListFormat("pt-BR").format(asks)}. O que você aceitar substitui o que está aqui. Aceite só se a cópia é sua: feita por outra pessoa, ela pode gastar a sua chave ou trazer fontes que você não escolheu.`),
+    el("p", {}, `A cópia ainda quer trocar ${new Intl.ListFormat("pt-BR").format(asks)}. O que você aceitar substitui o que está aqui. Aceite só se a cópia é sua: feita por outra pessoa, ela pode gastar a sua chave, trazer fontes que você não escolheu ou buscar imagens em sites que você não conhece.`),
     el("div.acoes", {}, button("Manter os meus", app.closeDialog, { id: "copia-manter" }), button("Trocar pelos da cópia", (event) => busy(event.currentTarget, async () => {
       await send("RESTORE_BACKUP", { backup, asked: true });
       app.closeDialog();
@@ -452,7 +452,7 @@ function dataSection() {
       button("Baixar cópia de segurança", (event) => busy(event.currentTarget, async () => download(fileName("copia", "json"), JSON.stringify(await buildBackup(SOURCE_IDS), null, 2), "application/json")), { iconName: "baixar", id: "baixar-copia" }),
       button("Restaurar cópia", () => pickFile(".json", restoreCopy)),
       button("Exportar salvos em Markdown", exportSaved)),
-    el("p.ajuda", {}, "A cópia leva salvos, anotações, fontes e ajustes. Leva também o seu gosto. As notícias antigas, a chave e o endereço da IA ficam de fora. Ao restaurar, a Central pergunta antes de trocar o que gasta a chave (modelo, limite, análise, tradução e resumo automáticos, IA grátis) e as fontes."),
+    el("p.ajuda", {}, "A cópia leva salvos, anotações, fontes e ajustes. Leva também o seu gosto. As notícias antigas, a chave e o endereço da IA ficam de fora. Ao restaurar, a Central pergunta antes de trocar o que gasta a chave (modelo, limite, análise, tradução e resumo automáticos, IA grátis) , as fontes e as fotos das notícias salvas."),
     el("div.acoes", {}, button("Apagar tudo", confirmErase, { kind: "perigo", id: "apagar-tudo" })),
     el("p.ajuda", {}, `Central IA ${chrome.runtime.getManifest().version}`),
   ];

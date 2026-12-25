@@ -960,8 +960,9 @@ async function provar(nome) {
       const escolher = () => p.avaliar(`const clicar = HTMLInputElement.prototype.click; HTMLInputElement.prototype.click = function () { HTMLInputElement.prototype.click = clicar; const caixa = new DataTransfer(); caixa.items.add(new File([${JSON.stringify(JSON.stringify(copia))}], "central-ia-copia.json", { type: "application/json" })); this.files = caixa.files; this.dispatchEvent(new Event("change")); }; [...document.querySelectorAll("#pagina button")].find((b) => b.textContent.trim() === "Restaurar cópia").click()`);
       const antes = await guardado("settings"), sensiveis = (s) => [s.model, s.dailyTokenLimit, s.enabledFeeds];
       assert.ok(antes.enabledFeeds.length > 1, "há mais de uma fonte ligada para a cópia desligar");
-      const copia = { format: "central-ia-copia", settings: { model: "modelo-da-copia", dailyTokenLimit: 4_000_000, enabledFeeds: antes.enabledFeeds.slice(0, 1), mutedTerms: ["termo-da-copia"] } };
-      const pergunta = "o modelo da IA (“modelo-da-copia”), o limite diário de gasto (4.000.000 tokens) e as fontes ligadas (1)";
+      const copia = { format: "central-ia-copia", settings: { model: "modelo-da-copia", dailyTokenLimit: 4_000_000, enabledFeeds: antes.enabledFeeds.slice(0, 1), mutedTerms: ["termo-da-copia"] }, saved: { a: { item: { id: "da-copia", title: "Notícia da cópia", url: "https://noticia.example/a", image: "https://fotos.example/a.png" } } } };
+      const pergunta = "o modelo da IA (“modelo-da-copia”), o limite diário de gasto (4.000.000 tokens), as fontes ligadas (1) e a foto de 1 notícia salva";
+      const foto = async () => (await guardado("saved"))["da-copia"].item.image;
       const fechada = () => ate(() => p.avaliar(`return !document.querySelector("#dialogo").open`), "pergunta fechada");
       await escolher();
       await aparece("#dialogo", pergunta);
@@ -969,13 +970,16 @@ async function provar(nome) {
       await aparece("#copia-feita", "Cópia restaurada");
       const depois = await guardado("settings");
       assert.deepEqual([sensiveis(depois), depois.mutedTerms], [sensiveis(antes), ["termo-da-copia"]], "antes do sim, só entra o que não gasta a chave nem mexe nas fontes");
+      assert.equal(await foto(), "", "a notícia da cópia entra sem a foto");
       await p.clicar("#copia-manter");
       await fechada();
       assert.deepEqual(sensiveis(await guardado("settings")), sensiveis(antes), "manter os meus não troca nada");
+      assert.equal(await foto(), "");
       await escolher();
       await aparece("#dialogo", pergunta);
       await p.clicar("#copia-trocar");
       await ate(async () => JSON.stringify(sensiveis(await guardado("settings"))) === JSON.stringify(sensiveis(copia.settings)), "ajustes da cópia depois do sim");
+      await ate(async () => await foto() === "https://fotos.example/a.png", "foto da cópia depois do sim");
       await fechada();
       // Como estava, para os casos seguintes.
       await p.avaliar(`await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: ${JSON.stringify({ model: antes.model, dailyTokenLimit: antes.dailyTokenLimit, enabledFeeds: antes.enabledFeeds })} })`).catch(() => {});

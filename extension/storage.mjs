@@ -780,10 +780,26 @@ function settingsOf(backup, asked) {
   return Object.fromEntries(Object.entries(backup.settings).filter(([key]) => Object.hasOwn(DEFAULT_SETTINGS, key) && key !== "apiKey" && key !== "endpointUrl" && isAsked(key) === asked));
 }
 
+// Foto e miniatura fazem o navegador falar com o site que a cópia indicar: também esperam o sim.
+const hasPictures = (item) => Boolean(item.image || item.videos.some((video) => video?.thumbnail));
+const pictureless = (item) => ({ ...item, image: "", videos: item.videos.map((video) => ({ ...video, thumbnail: "" })) });
+const savedIn = (backup) => Object.values(backup.saved && typeof backup.saved === "object" ? backup.saved : {}).map(normalizeSavedEntry).filter(Boolean);
+
 // A segunda parte da restauração: só roda depois de a pessoa aceitar a troca.
 export async function restoreAskedSettings(backup, feedIds = []) {
   const asked = settingsOf(backup, true);
   await updateSettings((current) => ({ ...current, ...asked }), feedIds);
+  await serialized(async () => {
+    const saved = await readSaved();
+    for (const { item } of savedIn(backup)) {
+      const mine = saved[item.id]?.item;
+      // Só completa a notícia que está sem foto: a foto que já existe aqui fica.
+      if (!mine || hasPictures(mine) || !hasPictures(item)) continue;
+      const thumbnails = new Map(item.videos.map((video) => [video?.videoId, video?.thumbnail]));
+      saved[item.id].item = { ...mine, image: item.image, videos: mine.videos.map((video) => ({ ...video, thumbnail: thumbnails.get(video?.videoId) || "" })) };
+    }
+    await writeRaw(STORAGE_KEYS.saved, saved);
+  });
 }
 
 // Tudo passa pelos mesmos filtros da gravação normal: arquivo alterado não injeta campo estranho.
@@ -793,8 +809,8 @@ export async function restoreBackup(backup, feedIds = []) {
   const text = (value) => JSON.stringify(Array.isArray(value) && value.every((entry) => typeof entry === "string") ? [...value].sort() : value);
   const asks = ASKED_SETTINGS.filter(([key]) => text(wanted[key]) !== text(current[key])).map(([key, label]) => label(wanted[key]));
   await updateSettings((now) => ({ ...now, ...known, onboarded: true }), feedIds);
-  const incoming = Object.values(backup.saved && typeof backup.saved === "object" ? backup.saved : {}).map(normalizeSavedEntry).filter(Boolean);
-  let quotesLeft = 0;
+  const incoming = savedIn(backup);
+  let quotesLeft = 0, pictures = 0;
   const restored = await serialized(async () => {
     const saved = await readSaved();
     let count = 0;
@@ -805,7 +821,8 @@ export async function restoreBackup(backup, feedIds = []) {
       // O que a pessoa escreveu neste navegador vale mais que a cópia; a cópia só completa o que falta.
       const quotes = readQuotes([...(saved[id]?.quotes || []), ...(wanted.get(id) || [])]);
       quotesLeft += Math.max(0, quotes.length - MAX_QUOTES);
-      saved[id] = saved[id] ? { ...saved[id], collection: saved[id].collection || entry.collection, note: saved[id].note || entry.note, quotes: quotes.slice(0, MAX_QUOTES) } : entry;
+      saved[id] = saved[id] ? { ...saved[id], collection: saved[id].collection || entry.collection, note: saved[id].note || entry.note, quotes: quotes.slice(0, MAX_QUOTES) } : { ...entry, item: pictureless(entry.item) };
+      if (!hasPictures(saved[id].item) && hasPictures(entry.item)) pictures += 1;
       count += 1;
     }
     await writeRaw(STORAGE_KEYS.saved, saved);
@@ -826,6 +843,7 @@ export async function restoreBackup(backup, feedIds = []) {
   for (const digest of Array.isArray(backup.digests) ? backup.digests.slice(0, MAX_DIGESTS) : []) {
     if (/^\d{4}-\d{2}-\d{2}$/.test(digest?.date) && !days.has(digest.date)) await saveDigest(digest);
   }
+  if (pictures) asks.push(pictures === 1 ? "a foto de 1 notícia salva" : `as fotos de ${pictures.toLocaleString("pt-BR")} notícias salvas`);
   return { saved: restored, left: incoming.length - restored, ...(quotesLeft && { quotesLeft }), ...(asks.length && { asks }) };
 }
 

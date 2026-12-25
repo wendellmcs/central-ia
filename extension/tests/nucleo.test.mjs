@@ -320,6 +320,28 @@ test("cópia de outra pessoa não troca sozinha o modelo, o limite, a análise a
   nav.close();
 });
 
+test("fotos e miniaturas da cópia só entram depois do sim; a foto que já existe aqui fica", async () => {
+  const nav = await browser();
+  const mine = story("Já estava aqui", { image: "https://meu.example/foto.png" }), theirs = story("Veio da cópia"), plain = story("Sem foto nenhuma");
+  await toggleSaved(mine);
+  const video = { videoId: "v1", title: "Vídeo", thumbnail: "https://rastro.example/miniatura.png" };
+  const copy = { format: "central-ia-copia", settings: {}, saved: {
+    a: { item: { ...mine, image: "https://rastro.example/troca.png" } },
+    b: { item: { ...theirs, image: "https://rastro.example/foto.png", videos: [video, null] } },
+    c: { item: plain },
+  } };
+  const pictures = async () => Object.fromEntries(Object.values(await getSaved()).map(({ item }) => [item.title, [item.image, ...item.videos.map((entry) => entry?.thumbnail)]]));
+  assert.deepEqual((await restoreBackup(copy)).asks, ["a foto de 1 notícia salva"]);
+  assert.deepEqual(await pictures(), { "Já estava aqui": ["https://meu.example/foto.png"], "Veio da cópia": ["", "", ""], "Sem foto nenhuma": [""] });
+  assert.doesNotMatch(JSON.stringify(nav.store.get(STORAGE_KEYS.saved)), /rastro\.example/, "nenhum endereço da cópia fica guardado antes do sim");
+  // Quem disse "manter" e restaura de novo ainda recebe a pergunta.
+  assert.deepEqual((await restoreBackup(copy)).asks, ["a foto de 1 notícia salva"]);
+  await restoreAskedSettings(copy);
+  assert.deepEqual(await pictures(), { "Já estava aqui": ["https://meu.example/foto.png"], "Veio da cópia": ["https://rastro.example/foto.png", "https://rastro.example/miniatura.png", ""], "Sem foto nenhuma": [""] });
+  assert.equal("asks" in await restoreBackup(copy), false, "com as fotos aceitas, não há mais o que perguntar");
+  nav.close();
+});
+
 test("restaurar cópia não troca o resumo de um dia que já existe aqui; os outros dias entram", async () => {
   const mine = { date: "2026-12-20", at: "2026-12-20T08:00:00.000Z", text: "Meu resumo", byAi: true, items: [] };
   const nav = await browser({ stored: { [STORAGE_KEYS.digests]: [mine] } });
