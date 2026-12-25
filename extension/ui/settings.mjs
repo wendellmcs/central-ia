@@ -406,6 +406,17 @@ function exportSaved() {
   download(fileName("salvos", "md"), toMarkdown("Notícias salvas", entries.map(({ item }) => ({ ...item, ...shown(item) })), (item) => savedNotes(state.data.saved[item.id])), "text/markdown");
 }
 
+// A cópia pode ter vindo de outra pessoa: o que gasta a chave e as fontes só trocam com o sim.
+function confirmCopySettings(backup, asks) {
+  app.dialog("Trocar também estes ajustes pelos da cópia?", el("p", {}, `Os salvos e os outros ajustes já foram restaurados. A cópia também quer trocar ${new Intl.ListFormat("pt-BR").format(asks)}. Aceite só se a cópia é sua: feita por outra pessoa, ela pode gastar a sua chave ou trazer fontes que você não escolheu.`),
+    el("div.acoes", {}, button("Manter os meus", app.closeDialog, { id: "copia-manter" }), button("Trocar pelos da cópia", (event) => busy(event.currentTarget, async () => {
+      await send("RESTORE_BACKUP", { backup, asked: true });
+      app.closeDialog();
+      await app.reload();
+      toast("Ajustes da cópia aplicados.");
+    }), { id: "copia-trocar" })));
+}
+
 function confirmErase() {
   app.dialog("Apagar tudo deste navegador?", el("p", {}, "Somem os salvos, as anotações, os trechos marcados, os resumos, as notícias antigas, as fontes que você adicionou, os ajustes e a chave de IA. Não dá para desfazer. Se quiser guardar algo, baixe uma cópia antes."),
     el("div.acoes", {}, button("Apagar tudo", (event) => busy(event.currentTarget, async () => {
@@ -430,9 +441,9 @@ function dataSection() {
     el("p.suave", {}, "Tudo fica neste navegador. Não há conta, servidor nosso nem rastreamento. A Central só fala com as fontes ligadas, com os sites que você autorizar e com a IA que você escolher. As imagens e miniaturas vêm direto de quem publicou."),
     el("div.acoes", {},
       button("Baixar cópia de segurança", (event) => busy(event.currentTarget, async () => download(fileName("copia", "json"), JSON.stringify(await buildBackup(SOURCE_IDS), null, 2), "application/json")), { iconName: "baixar", id: "baixar-copia" }),
-      button("Restaurar cópia", () => pickFile(".json", async (text) => { const { saved, left, quotesLeft } = await send("RESTORE_BACKUP", { backup: JSON.parse(text) }); await app.reload(); toast(`Cópia restaurada: ${plural(saved, "notícia salva", "notícias salvas")}${left ? `. ${plural(left, "não coube", "não couberam")} no limite de 500` : ""}${quotesLeft ? `. ${plural(quotesLeft, "trecho marcado ficou de fora", "trechos marcados ficaram de fora")}: cabem 40 por notícia` : ""}`); })),
+      button("Restaurar cópia", () => pickFile(".json", async (text) => { const backup = JSON.parse(text), { saved, left, quotesLeft, asks } = await send("RESTORE_BACKUP", { backup }); await app.reload(); if (asks) confirmCopySettings(backup, asks); toast(`Cópia restaurada: ${plural(saved, "notícia salva", "notícias salvas")}${left ? `. ${plural(left, "não coube", "não couberam")} no limite de 500` : ""}${quotesLeft ? `. ${plural(quotesLeft, "trecho marcado ficou de fora", "trechos marcados ficaram de fora")}: cabem 40 por notícia` : ""}`); })),
       button("Exportar salvos em Markdown", exportSaved)),
-    el("p.ajuda", {}, "A cópia leva salvos, anotações, fontes e ajustes. Leva também o seu gosto. As notícias antigas, a chave e o endereço da IA ficam de fora."),
+    el("p.ajuda", {}, "A cópia leva salvos, anotações, fontes e ajustes. Leva também o seu gosto. As notícias antigas, a chave e o endereço da IA ficam de fora. Ao restaurar, a Central pergunta antes de trocar o modelo, o limite de gasto, a análise automática e as fontes."),
     el("div.acoes", {}, button("Apagar tudo", confirmErase, { kind: "perigo", id: "apagar-tudo" })),
     el("p.ajuda", {}, `Central IA ${chrome.runtime.getManifest().version}`),
   ];

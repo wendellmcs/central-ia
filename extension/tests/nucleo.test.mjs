@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { SOURCE_IDS, askAi, buildChatUrl, clusterStoriesLocally, collectNews, dedupeAndMerge, fetchText, groupStories, isAboutAi, looksPortuguese, makeItemForTest, matchVideosToStories, matchWatchTerms, isMuted, pickHighlights, rankItems } from "../sources.mjs";
-import { STORAGE_KEYS, normalizeSettings, getSaved, toggleSaved, updateSaved, saveSnapshot, getQueue, getDailyTokens, getSettings, updateSettings, buildBackup, restoreBackup, recordHealth, getHealth, getReadings, addQuote, removeQuote } from "../storage.mjs";
+import { STORAGE_KEYS, normalizeSettings, getSaved, toggleSaved, updateSaved, saveSnapshot, getQueue, getDailyTokens, getSettings, updateSettings, buildBackup, restoreBackup, restoreAskedSettings, recordHealth, getHealth, getReadings, addQuote, removeQuote } from "../storage.mjs";
 import { nextDigestAt } from "../background.mjs";
 import { coletar } from "../../fontes.mjs";
 import { ate } from "./apoio/navegador-cdp.mjs";
@@ -298,6 +298,25 @@ test("cópia de segurança não leva chave nem endereço, e restaurar não apaga
   assert.equal("invasor" in settings, false);
   assert.equal(Object.keys(await getSaved()).length, 1);
   await assert.rejects(restoreBackup({ format: "outro" }), /não é uma cópia/);
+  nav.close();
+});
+
+test("cópia de outra pessoa não troca sozinha o modelo, o limite, a análise automática nem as fontes", async () => {
+  const feeds = ["openai", "mistral"];
+  const nav = await browser({ stored: { [STORAGE_KEYS.settings]: { ...withAi, model: "meu-modelo", dailyTokenLimit: 50_000, enabledFeeds: ["openai"], knownSources: feeds } } });
+  const copy = { format: "central-ia-copia", settings: { model: "modelo-caro", dailyTokenLimit: 5_000_000, autoEnrich: true, enabledFeeds: ["mistral"], knownSources: feeds, customFeeds: [{ name: "Fonte de fora", url: "https://fora.example/feed" }], mutedTerms: ["cripto"], theme: "dark" } };
+  assert.deepEqual((await restoreBackup(copy, feeds)).asks, ["o modelo da IA", "o limite diário de gasto", "a análise automática", "as fontes ligadas", "as fontes que você adicionou"]);
+  const kept = await getSettings(feeds);
+  assert.deepEqual([kept.model, kept.dailyTokenLimit, kept.autoEnrich, kept.enabledFeeds, kept.customFeeds], ["meu-modelo", 50_000, false, ["openai"], []], "o que gasta a chave e as fontes ficam como estavam");
+  assert.deepEqual([kept.mutedTerms, kept.theme], [["cripto"], "dark"], "o resto da cópia entra");
+  // Só depois do sim, e só o que foi perguntado: a chave e o endereço continuam de fora.
+  await restoreAskedSettings({ ...copy, settings: { ...copy.settings, apiKey: "de-outro", endpointUrl: "https://mal.example", theme: "light" } }, feeds);
+  const taken = await getSettings(feeds);
+  assert.deepEqual([taken.model, taken.dailyTokenLimit, taken.autoEnrich, taken.enabledFeeds, taken.customFeeds.map((feed) => feed.url)], ["modelo-caro", 5_000_000, true, ["mistral"], ["https://fora.example/feed"]]);
+  assert.deepEqual([taken.apiKey, taken.endpointUrl, taken.theme], ["segredo-de-teste", "https://ia.teste/v1", "dark"]);
+  // A cópia que não muda nada disso não pergunta, mesmo com as fontes em outra ordem.
+  assert.equal("asks" in await restoreBackup({ ...await buildBackup(feeds), settings: { ...taken, enabledFeeds: [...taken.enabledFeeds].reverse() } }, feeds), false);
+  await assert.rejects(restoreAskedSettings({ format: "outro" }, feeds), /não é uma cópia/);
   nav.close();
 });
 

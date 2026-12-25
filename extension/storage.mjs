@@ -758,11 +758,29 @@ export async function buildBackup(feedIds = []) {
   };
 }
 
+// O que gasta a chave ou decide de onde vêm as notícias: a cópia pode ter sido feita por outra pessoa, e só troca isto depois do sim.
+const ASKED_SETTINGS = [["model", "o modelo da IA"], ["dailyTokenLimit", "o limite diário de gasto"], ["autoEnrich", "a análise automática"], ["enabledFeeds", "as fontes ligadas"], ["customFeeds", "as fontes que você adicionou"]];
+
+// A lista de fontes conhecidas anda junto com a de fontes ligadas: uma sem a outra religaria o que a pessoa desligou.
+function settingsOf(backup, asked) {
+  if (backup?.format !== BACKUP_FORMAT || !backup.settings || typeof backup.settings !== "object") throw new Error("Este arquivo não é uma cópia da Central IA. Escolha o arquivo “central-ia-copia” que você baixou em Ajustes.");
+  const isAsked = (key) => key === "knownSources" || ASKED_SETTINGS.some(([name]) => name === key);
+  return Object.fromEntries(Object.entries(backup.settings).filter(([key]) => key in DEFAULT_SETTINGS && key !== "apiKey" && key !== "endpointUrl" && isAsked(key) === asked));
+}
+
+// A segunda parte da restauração: só roda depois de a pessoa aceitar a troca.
+export async function restoreAskedSettings(backup, feedIds = []) {
+  const asked = settingsOf(backup, true);
+  await updateSettings((current) => ({ ...current, ...asked }), feedIds);
+}
+
 // Tudo passa pelos mesmos filtros da gravação normal: arquivo alterado não injeta campo estranho.
 export async function restoreBackup(backup, feedIds = []) {
-  if (backup?.format !== BACKUP_FORMAT || !backup.settings || typeof backup.settings !== "object") throw new Error("Este arquivo não é uma cópia da Central IA. Escolha o arquivo “central-ia-copia” que você baixou em Ajustes.");
-  const known = Object.fromEntries(Object.entries(backup.settings).filter(([key]) => key in DEFAULT_SETTINGS && key !== "apiKey" && key !== "endpointUrl"));
-  await updateSettings((current) => ({ ...current, ...known, onboarded: true }), feedIds);
+  const known = settingsOf(backup, false);
+  const current = await getSettings(feedIds), wanted = normalizeSettings({ ...current, ...settingsOf(backup, true) }, feedIds);
+  const text = (value) => JSON.stringify(Array.isArray(value) && value.every((entry) => typeof entry === "string") ? [...value].sort() : value);
+  const asks = ASKED_SETTINGS.filter(([key]) => text(wanted[key]) !== text(current[key])).map(([, label]) => label);
+  await updateSettings((now) => ({ ...now, ...known, onboarded: true }), feedIds);
   const incoming = Object.values(backup.saved && typeof backup.saved === "object" ? backup.saved : {}).map(normalizeSavedEntry).filter(Boolean);
   let quotesLeft = 0;
   const restored = await serialized(async () => {
@@ -794,7 +812,7 @@ export async function restoreBackup(backup, feedIds = []) {
   for (const digest of Array.isArray(backup.digests) ? backup.digests.slice(0, MAX_DIGESTS) : []) {
     if (/^\d{4}-\d{2}-\d{2}$/.test(digest?.date)) await saveDigest(digest);
   }
-  return { saved: restored, left: incoming.length - restored, ...(quotesLeft && { quotesLeft }) };
+  return { saved: restored, left: incoming.length - restored, ...(quotesLeft && { quotesLeft }), ...(asks.length && { asks }) };
 }
 
 export async function clearLocalData() {

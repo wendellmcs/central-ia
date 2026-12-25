@@ -408,7 +408,8 @@ async function provar(nome) {
       const outra = await navegador.abrirPagina("dashboard.html");
       try {
         const pedidos = servidor.pedidos.length;
-        const lido = await outra.avaliar(`const { state, app } = await import(chrome.runtime.getURL("ui/state.mjs")); while (!state.data) await new Promise((r) => setTimeout(r, 50));
+        // Espera também o menu: ele é desenhado depois de os dados chegarem, e com o computador ocupado a caixa do preparo ainda não existia.
+        const lido = await outra.avaliar(`const { state, app } = await import(chrome.runtime.getURL("ui/state.mjs")); while (!state.data || !document.querySelector("#preparo")) await new Promise((r) => setTimeout(r, 50));
           const { prepareFeed } = await import(chrome.runtime.getURL("ui/preparo.mjs")); const { highlightIds } = await import(chrome.runtime.getURL("ui/capa.mjs"));
           const ate = async (teste) => { for (let n = 0; n < 60; n += 1) { if (await teste()) return true; await new Promise((r) => setTimeout(r, 50)); } return false; };
           const caixa = document.querySelector("#preparo"), botao = document.querySelector("#preparo-pausa");
@@ -943,6 +944,26 @@ async function provar(nome) {
         await esperar(200);
         assert.equal(await p.avaliar(`return document.querySelector("#apagar-tudo").getBoundingClientRect().top`), antes, "nem meio pixel");
       } finally { await p.avaliar(`if (window.tradutorDeAntes) Object.defineProperty(globalThis, "Translator", window.tradutorDeAntes); else delete globalThis.Translator`); }
+    });
+    await caso("restaurar cópia de outra pessoa pergunta antes de trocar modelo, limite e fontes", async () => {
+      await ir("ajustes");
+      const copia = { format: "central-ia-copia", settings: { model: "modelo-da-copia", dailyTokenLimit: 4_000_000, mutedTerms: ["termo-da-copia"] } };
+      // O teste não consegue escolher arquivo na janela do sistema: entrega o arquivo no lugar dela.
+      const escolher = () => p.avaliar(`const clicar = HTMLInputElement.prototype.click; HTMLInputElement.prototype.click = function () { HTMLInputElement.prototype.click = clicar; const caixa = new DataTransfer(); caixa.items.add(new File([${JSON.stringify(JSON.stringify(copia))}], "central-ia-copia.json", { type: "application/json" })); this.files = caixa.files; this.dispatchEvent(new Event("change")); }; [...document.querySelectorAll("#pagina button")].find((b) => b.textContent.trim() === "Restaurar cópia").click()`);
+      const antes = await guardado("settings");
+      await escolher();
+      await aparece("#dialogo", "o modelo da IA e o limite diário de gasto");
+      assert.deepEqual([(await guardado("settings")).model, (await guardado("settings")).dailyTokenLimit, (await guardado("settings")).mutedTerms], [antes.model, antes.dailyTokenLimit, ["termo-da-copia"]], "antes do sim, só entra o que não gasta a chave");
+      await p.clicar("#copia-manter");
+      await esperar(300);
+      assert.equal((await guardado("settings")).model, antes.model, "manter os meus não troca nada");
+      await escolher();
+      await aparece("#dialogo", "o modelo da IA e o limite diário de gasto");
+      await p.clicar("#copia-trocar");
+      await ate(async () => (await guardado("settings")).model === "modelo-da-copia" && (await guardado("settings")).dailyTokenLimit === 4_000_000, "ajustes da cópia depois do sim");
+      await ate(() => p.avaliar(`return !document.querySelector("#dialogo").open`), "pergunta fechada");
+      // Como estava, para os casos seguintes.
+      await p.avaliar(`await chrome.runtime.sendMessage({ type: "SAVE_SETTINGS", settings: ${JSON.stringify({ model: antes.model, dailyTokenLimit: antes.dailyTokenLimit, mutedTerms: antes.mutedTerms })} })`).catch(() => {});
     });
     await caso("apagar tudo e voltar a funcionar (defeito 2)", async () => {
       await ir("ajustes");

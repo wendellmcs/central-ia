@@ -1,5 +1,5 @@
 import { SOURCE_IDS, collectNews, askAi, failureText, fetchText, canonicalUrl, pageAddress, pageRoute, rankItems, isMuted, createTranslationPrompt, createReadingPrompt, hasSubstance, createDailyPrompt, parseReadings, pickHighlights, discoverFeedLink, extractYoutubeChannelFeed, youtubeChannelIdFromUrl, matchWatchTerms, isLocalEndpoint, safeHttpUrl, storyId } from './sources.mjs';
-import { getSettings, updateSettings, getSnapshot, saveSnapshot, recordUsage, getDailyTokens, getUsage, getTranslations, saveTranslations, translationOf, getReadings, saveReading, getSeenIds, markSeen, diffNewIds, getSaved, toggleSaved, updateSaved, saveItem, addQuote, removeQuote, getReadIds, markRead, toggleRead, getWeekLog, recordWeekEntries, getDigests, saveDigest, getQueue, saveQueue, getHealth, recordHealth, getVisit, saveVisit, restoreBackup, localDateKey, clearLocalData, normalizeCustomFeeds, normalizeWatchTerms, getTaste, recordSignal, forgetTaste } from './storage.mjs';
+import { getSettings, updateSettings, getSnapshot, saveSnapshot, recordUsage, getDailyTokens, getUsage, getTranslations, saveTranslations, translationOf, getReadings, saveReading, getSeenIds, markSeen, diffNewIds, getSaved, toggleSaved, updateSaved, saveItem, addQuote, removeQuote, getReadIds, markRead, toggleRead, getWeekLog, recordWeekEntries, getDigests, saveDigest, getQueue, saveQueue, getHealth, recordHealth, getVisit, saveVisit, restoreBackup, restoreAskedSettings, localDateKey, clearLocalData, normalizeCustomFeeds, normalizeWatchTerms, getTaste, recordSignal, forgetTaste } from './storage.mjs';
 import { archiveNews, clearArchive, pruneArchive } from './arquivo.mjs';
 
 const extensionApi = globalThis.chrome || globalThis.browser;
@@ -325,7 +325,8 @@ const handlers = {
   RECORD_USAGE: async ({ usage }) => ({ usage: await recordUsage(usage) }),
   BUILD_DIGEST: async ({ force }) => ({ digest: await buildDigest({ force }) }),
   VISITED: async () => { const at = await saveVisit(); await updateBadge().catch(() => {}); return { at }; },
-  RESTORE_BACKUP: async ({ backup }) => { const result = await restoreBackup(backup, SOURCE_IDS); await changeSettings(); return result; },
+  // `asked` só vem depois de a pessoa aceitar a troca do que gasta a chave e das fontes.
+  RESTORE_BACKUP: async ({ backup, asked }) => { const result = asked === true ? await restoreAskedSettings(backup, SOURCE_IDS) : await restoreBackup(backup, SOURCE_IDS); await changeSettings(); return result || {}; },
   CLEAR_LOCAL_DATA: async () => {
     dataEpoch += 1;
     activeRefresh = null;
