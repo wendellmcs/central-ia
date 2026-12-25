@@ -350,7 +350,8 @@ dialog h2 { font: 700 1.625rem/1.25 var(--serifa); }
   dialog { padding: 20px 16px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 2.5s !important; transition-property: opacity, background-color, visibility !important; }
+  /* Sem `visibility` na lista: cada botão do menu apareceria um instante depois do menu, e o clique nesse instante cairia no vazio. */
+  *, *::before, *::after { animation-duration: 2.5s !important; transition-property: opacity, background-color !important; }
   /* O giro vira um pulso de opacidade: mostra trabalho sem movimento. */
   .botao[aria-busy="true"] .icone, .botao-icone[aria-busy="true"] .icone, .botao[aria-busy="true"]:not(:has(.icone))::before { animation: pulsar 1s ease-in-out infinite alternate; }
   button:active, a.botao:active { transform: none; }

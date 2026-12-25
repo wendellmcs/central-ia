@@ -47,6 +47,8 @@ async function provar(nome) {
     const p = await navegador.abrirPagina("dashboard.html");
     // O mesmo tamanho do começo ao fim, em qualquer sistema: a parte da janela que sobra para a página muda de um para outro.
     await p.tamanho(1440, 900);
+    // Fica no registro: explica falha que só aparece em máquina com menos movimento ligado.
+    console.log(`${nome}: o sistema pede menos movimento: ${await p.avaliar(`return matchMedia("(prefers-reduced-motion: reduce)").matches`)}`);
     const texto = (seletor) => p.avaliar(`return document.querySelector(${JSON.stringify(seletor)})?.innerText ?? null`);
     const aparece = (seletor, trecho) => ate(async () => (await texto(seletor))?.includes(trecho), `"${trecho}" em ${seletor}`);
     const some = (seletor, trecho) => ate(async () => (await texto(seletor))?.includes(trecho) === false, `"${trecho}" sair de ${seletor}`);
@@ -597,6 +599,21 @@ async function provar(nome) {
       }
       await p.tamanho(1440, 900);
       await p.clicar("#tocador-fechar");
+    });
+    await caso("menos movimento: alargar a janela não deixa o menu um instante sem clique", async () => {
+      // Para quem pede menos movimento, cada botão do menu aparecia um instante depois do menu, e o clique caía no vazio.
+      await p.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+      try {
+        await p.tamanho(720, 800);
+        await esperar(300);
+        await p.avaliar(`const b = document.querySelector('#menu [data-view="ajustes"]'); window.foraDoBotao = []; window.relogioDoMenu = setInterval(() => { if (innerWidth !== 1440) return; const r = b.getBoundingClientRect(), topo = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); if (!b.contains(topo)) window.foraDoBotao.push(topo?.className || topo?.tagName || "nada"); }, 2)`);
+        await p.tamanho(1440, 900);
+        await esperar(300);
+        assert.deepEqual(await p.avaliar("clearInterval(window.relogioDoMenu); return window.foraDoBotao"), [], "o que estava no lugar do botão Ajustes");
+      } finally {
+        await p.cdp("Emulation.setEmulatedMedia", { features: [] });
+        await p.tamanho(1440, 900);
+      }
     });
     await caso("voz e velocidade nos Ajustes, com aviso de voz da internet", async () => {
       await ir("ajustes");
