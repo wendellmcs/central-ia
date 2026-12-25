@@ -320,6 +320,14 @@ test("cópia de outra pessoa não troca sozinha o modelo, o limite, a análise a
   nav.close();
 });
 
+test("restaurar cópia não troca o resumo de um dia que já existe aqui; os outros dias entram", async () => {
+  const mine = { date: "2026-12-20", at: "2026-12-20T08:00:00.000Z", text: "Meu resumo", byAi: true, items: [] };
+  const nav = await browser({ stored: { [STORAGE_KEYS.digests]: [mine] } });
+  await restoreBackup({ format: "central-ia-copia", settings: {}, digests: [{ date: "2026-12-20", text: "Resumo da cópia" }, { date: "2026-12-19", text: "Dia que faltava" }, { date: "ontem", text: "Data errada" }] });
+  assert.deepEqual(nav.store.get(STORAGE_KEYS.digests).map((digest) => [digest.date, digest.text]), [["2026-12-20", "Meu resumo"], ["2026-12-19", "Dia que faltava"]]);
+  nav.close();
+});
+
 test("cópia de outra pessoa: só pergunta o que muda, e também o que liga gasto sem trocar o modelo", async () => {
   const feeds = ["openai", "mistral"], copyOf = (settings) => ({ format: "central-ia-copia", settings });
   const mine = { ...withAi, autoTranslate: false, browserAi: true, digestEnabled: false, enabledFeeds: ["openai"], knownSources: feeds };

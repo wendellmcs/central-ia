@@ -821,8 +821,10 @@ export async function restoreBackup(backup, feedIds = []) {
     const since = [current.since, Date.parse(copy.since) <= Date.now() ? copy.since : ""].sort().at(-1);
     await writeRaw(STORAGE_KEYS.taste, trimTaste({ since, signals: { ...copy.signals, ...Object.fromEntries(own) } }));
   });
+  // O resumo de um dia que já existe aqui fica: a cópia só completa os dias que faltam.
+  const days = new Set((await getDigests()).map((digest) => digest?.date));
   for (const digest of Array.isArray(backup.digests) ? backup.digests.slice(0, MAX_DIGESTS) : []) {
-    if (/^\d{4}-\d{2}-\d{2}$/.test(digest?.date)) await saveDigest(digest);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(digest?.date) && !days.has(digest.date)) await saveDigest(digest);
   }
   return { saved: restored, left: incoming.length - restored, ...(quotesLeft && { quotesLeft }), ...(asks.length && { asks }) };
 }
